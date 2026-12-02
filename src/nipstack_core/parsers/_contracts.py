@@ -14,14 +14,16 @@ ParserErrorCode: TypeAlias = Literal[
     "INVALID_TEMPLATE",
     "RESOURCE_LIMIT",
     "INVALID_INPUT",
+    "PARSE_FAILED",
 ]
 
 _MESSAGES: Mapping[ParserErrorCode, str] = {
     "INVALID_ARGUMENT": "Parser arguments are invalid.",
     "ENGINE_UNAVAILABLE": "The declared parser engine is unavailable.",
-    "INVALID_TEMPLATE": "The parser template resource is invalid.",
-    "RESOURCE_LIMIT": "The parser template resource limit was exceeded.",
+    "INVALID_TEMPLATE": "The parser template is invalid.",
+    "RESOURCE_LIMIT": "A parser resource limit was exceeded.",
     "INVALID_INPUT": "Parser inputs do not match the declared Actions or lack source text.",
+    "PARSE_FAILED": "The parser could not produce a document from the supplied source text.",
 }
 
 

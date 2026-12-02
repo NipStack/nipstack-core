@@ -11,8 +11,11 @@ Internal parser APIs are not new root/contracts exports.
 
 ## Resource and preparation boundary
 
-The Profile loader still acquires **opaque bytes**. Call the shared extractor
-explicitly before compilation:
+The Profile loader still acquires **opaque bytes**. The
+[internal Native adapter](50-parser-contracts.md#explicit-native-integration-50b)
+uses shared preparation and takes one raw text artifact keyed by Action ID.
+When using the low-level engine directly, call the shared extractor before
+compilation:
 
 ```python
 from nipstack_core.parsers.native.compiler import compile_native
@@ -41,7 +44,7 @@ delimiter lines cannot nest or occur literally in the body. There is no XML
 parser, entity substitution, dedenting or newline normalization. The extractor
 returns the exact byte slice between template delimiter lines, including any
 final newline. Documentation is not compiled. The same extractor will serve
-JMESPath; engine dispatch and Profile integration remain future work.
+JMESPath; Profile integration remains future work.
 
 ## Native grammar and matching
 
