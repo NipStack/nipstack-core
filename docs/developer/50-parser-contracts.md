@@ -1,4 +1,4 @@
-# Internal parser contracts (50A)
+# Internal parser contracts and Native adapter (50A-50B)
 
 50A provides shared preparation, input validation and an immutable
 [ParserRegistry](../../src/nipstack_core/parsers/_registry.py). It does not
@@ -40,14 +40,53 @@ outside this parser boundary.
 `PreparedParser.parse()` returns an owned, frozen `JSONDocument`. An empty
 object or array is valid; a scalar or null output is an error. The actual
 evaluation and enforcement of that output contract belong to the adapters.
-The five shared `ParserError` codes are `INVALID_ARGUMENT`,
-`ENGINE_UNAVAILABLE`, `INVALID_TEMPLATE`, `RESOURCE_LIMIT` and `INVALID_INPUT`.
-Messages are fixed. Expected extractor failures are translated without
-retaining the source exception; unexpected implementation failures propagate.
+
+## Explicit Native integration (50B)
+
+Given already acquired template `resource` bytes and an unmasked `artifact`
+for the declared Action, use the internal registry and preparation helper:
+
+```python
+from nipstack_core.parsers._registry import ParserRegistry, prepare_parser
+from nipstack_core.parsers.native._adapter import NativeParserEngine
+
+registry = ParserRegistry(engines={"native": NativeParserEngine()})
+prepared = prepare_parser(
+    registry.require("native"),
+    action_ids=("read",),
+    resource=resource,
+    max_resource_bytes=4096,
+)
+document = prepared.parse({"read": artifact})
+```
+
+The adapter advertises `text` and exactly one input. It compiles the exact
+body once using unchanged [Native defaults](40-native-parser.md#errors-limits-and-isolation),
+then stores the compiled template and Action ID tuple as frozen state. Each
+execution validates the artifact mapping and passes its source string to
+Native unchanged, returning the engine's frozen document directly. The
+prepared parser remains reusable after failed invocations and retains no
+artifacts or input text. No concurrent RE2 safety or hard CPU/RSS ceiling is
+claimed. Registration is explicit, with no default factory or fallback;
+`jmespath` remains known but unavailable.
+
+| Internal `ParserError` code | Meaning |
+| --- | --- |
+| `INVALID_ARGUMENT` | Invalid engine label, declaration, arity or argument |
+| `ENGINE_UNAVAILABLE` | Known engine was not supplied |
+| `INVALID_TEMPLATE` | Invalid resource envelope or body rejected by the compiler |
+| `RESOURCE_LIMIT` | Envelope limit or explicit engine budget failure |
+| `INVALID_INPUT` | Artifact mapping or source representation failed common validation |
+| `PARSE_FAILED` | Native rejected the supplied source text during parsing |
+
+Messages are fixed. Expected extractor and Native failures are translated
+without retaining the source exception or copying engine-specific metadata.
+Invalid regex is a template failure, not evidence of a budget overrun.
+Unexpected implementation failures propagate.
 
 ## JSON handoff and remaining gates
 
-50A does not decode JSON. In 50C, JMESPath will build a context keyed by Action
+50A and 50B do not decode JSON. In 50C, JMESPath will build a context keyed by Action
 ID, even for one input. An absent key or `RawArtifact.content=None` is an input
 failure; source text `null` decodes to a present key with a null value. JSON
 text `"null"` represents the string `null`; an empty source string is not a
@@ -61,7 +100,7 @@ The parser receives unmasked artifacts. Public raw exposure still requires the
 exposed source text `null` is serialized as `"content": "null"` while masked
 content is `"content": null`.
 
-The Native adapter (50B), JMESPath adapter (50C), Observation Schema validation
-and identity (50D), and offline composition (50E) remain separate. Static
-compatibility with acquisitions and Profile activation remain future gates
-(30D); the preparatory Profile set does not become an active registry.
+The JMESPath adapter (50C), Observation Schema validation and identity (50D),
+and offline composition of real parser and schema components (50E) remain
+separate. Static compatibility with acquisitions and Profile activation remain
+future gates (30D); explicit Native registration does not activate a Profile.
