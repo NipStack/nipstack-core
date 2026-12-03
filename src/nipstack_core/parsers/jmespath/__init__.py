@@ -1,1 +1,1 @@
-"""Parsers Jmespath package boundary (implementation pending)."""
+"""Private JMESPath parser implementation."""

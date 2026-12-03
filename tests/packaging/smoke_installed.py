@@ -6,7 +6,7 @@ import sys
 from dataclasses import replace
 from datetime import UTC, datetime
 from importlib import import_module, resources
-from importlib.metadata import version
+from importlib.metadata import requires, version
 from pathlib import Path
 from pkgutil import walk_packages
 from tempfile import TemporaryDirectory
@@ -23,6 +23,8 @@ def assert_installed_location(module: ModuleType, environment: Path) -> None:
 
 def smoke_installed(expected_version: str) -> None:
     assert sys.flags.isolated, "Run the installed-package smoke with python -I"
+    import jmespath
+
     import nipstack_core
     from nipstack_core import (
         CollectionResult,
@@ -38,6 +40,7 @@ def smoke_installed(expected_version: str) -> None:
         contracts,
     )
     from nipstack_core.parsers._registry import ParserRegistry, prepare_parser
+    from nipstack_core.parsers.jmespath._adapter import JMESPathParserEngine
     from nipstack_core.parsers.native._adapter import NativeParserEngine
     from nipstack_core.parsers.native.compiler import compile_native
     from nipstack_core.parsers.native.runtime import parse_native
@@ -51,6 +54,11 @@ def smoke_installed(expected_version: str) -> None:
 
     environment = Path(sys.prefix)
     assert_installed_location(nipstack_core, environment)
+    assert_installed_location(jmespath, environment)
+    assert version("jmespath") == "1.1.0"
+    runtime_requirements = requires("nipstack-core") or []
+    assert "jmespath==1.1.0" in runtime_requirements
+    assert not any(requirement.startswith("types-jmespath") for requirement in runtime_requirements)
     for info in walk_packages(nipstack_core.__path__, "nipstack_core."):
         module = import_module(info.name)
         assert_installed_location(module, environment)
@@ -137,7 +145,9 @@ features:
     assert prepared.lookup("example.installed").status == "PREPARED"
     assert prepared.lookup("example.unknown").status == "UNKNOWN"
     assert "ACTIVATION_GATE" in prepared.deferred_checks
-    parser_registry = ParserRegistry(engines={"native": NativeParserEngine()})
+    parser_registry = ParserRegistry(
+        engines={"native": NativeParserEngine(), "jmespath": JMESPathParserEngine()}
+    )
     prepared_parser = prepare_parser(
         parser_registry.require("native"),
         action_ids=(artifact.action_id,),
@@ -151,6 +161,18 @@ features:
     assert prepared_parser.parse({source.action_id: source}) == (
         {"id": "LAB", "value": "synthetic"},
     )
+    prepared_json = prepare_parser(
+        parser_registry.require("jmespath"),
+        action_ids=("inventory", "status"),
+        resource=b"<template>\n{device: inventory.name, status: status}\n</template>\n",
+        max_resource_bytes=1024,
+    )
+    inventory = replace(artifact, action_id="inventory", content='{"name":"LAB"}')
+    status = replace(artifact, action_id="status", content="null")
+    assert prepared_json.parse({"status": status, "inventory": inventory}) == {
+        "device": "LAB",
+        "status": None,
+    }
     extended = compile_native(
         b"@record\nparent {{ id }}\n  @record items\n"
         b'  item {{ values | split(",") | expand_ranges("-") | map_int }}\n'

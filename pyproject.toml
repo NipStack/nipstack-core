@@ -9,6 +9,7 @@ requires-python = ">=3.11"
 dependencies = [
     "PyYAML>=6.0.3,<7",
     "google-re2==1.1.20251105",
+    "jmespath==1.1.0",
 ]
 
 [build-system]
@@ -46,5 +47,6 @@ dev = [
     "mypy>=2.4.0",
     "pytest>=9.1.1",
     "ruff>=0.17.2",
+    "types-jmespath==1.1.0.20260724",
     "types-PyYAML>=6.0.12.20261103",
 ]
