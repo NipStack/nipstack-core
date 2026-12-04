@@ -250,10 +250,11 @@ SemVer, registry membership or Profile resource convention is inferred.
 including failed, skipped or cancelled results.
 
 `SchemaIdentity` contains only the digest and algorithm. The digest must exactly
-match `sha256:[0-9a-f]{64}`. The sole algorithm is `schema-c14n-v1`; its intended
-input is JCS-canonicalized Schema content. Equal content can share an identity
+match `sha256:[0-9a-f]{64}`. The sole algorithm is `schema-c14n-v1`; it hashes
+JCS-canonicalized Schema content. Equal content can share an identity
 across different Profiles and Features. Construction validates syntax, not the
-digest's truth: computing/verifying the canonical digest belongs to 50D.
+digest's truth. The [internal Observation Schema preparation](50-parser-contracts.md#observation-schema-preparation-50d)
+computes the identity after checking the Schema.
 
 All timestamps must be timezone-aware UTC (zero-offset equivalents normalize to
 UTC). Finish cannot precede start. `duration_ms` accepts finite nonnegative
