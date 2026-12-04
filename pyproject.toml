@@ -10,6 +10,9 @@ dependencies = [
     "PyYAML>=6.0.3,<7",
     "google-re2==1.1.20251105",
     "jmespath==1.1.0",
+    "jsonschema==4.26.0",
+    "referencing==0.37.0",
+    "rfc8785==0.1.4",
 ]
 
 [build-system]
@@ -48,5 +51,6 @@ dev = [
     "pytest>=9.1.1",
     "ruff>=0.17.2",
     "types-jmespath==1.1.0.20260724",
+    "types-jsonschema==4.26.0.20261006",
     "types-PyYAML>=6.0.12.20261103",
 ]

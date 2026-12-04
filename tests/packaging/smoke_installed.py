@@ -23,7 +23,6 @@ def assert_installed_location(module: ModuleType, environment: Path) -> None:
 
 def smoke_installed(expected_version: str) -> None:
     assert sys.flags.isolated, "Run the installed-package smoke with python -I"
-    import jmespath
 
     import nipstack_core
     from nipstack_core import (
@@ -51,14 +50,25 @@ def smoke_installed(expected_version: str) -> None:
     )
     from nipstack_core.profiles.loader import load_profile
     from nipstack_core.profiles.registry import PreparedProfileSet
+    from nipstack_core.validation._observation import prepare_observation_schema
 
     environment = Path(sys.prefix)
     assert_installed_location(nipstack_core, environment)
-    assert_installed_location(jmespath, environment)
-    assert version("jmespath") == "1.1.0"
     runtime_requirements = requires("nipstack-core") or []
-    assert "jmespath==1.1.0" in runtime_requirements
-    assert not any(requirement.startswith("types-jmespath") for requirement in runtime_requirements)
+    for dependency, pin in {
+        "jmespath": "1.1.0",
+        "jsonschema": "4.26.0",
+        "referencing": "0.37.0",
+        "rfc8785": "0.1.4",
+    }.items():
+        assert_installed_location(import_module(dependency), environment)
+        assert version(dependency) == pin
+        assert f"{dependency}=={pin}" in runtime_requirements
+    assert_installed_location(import_module("rpds"), environment)
+    assert not any(
+        requirement.startswith(("types-jmespath", "types-jsonschema"))
+        for requirement in runtime_requirements
+    )
     for info in walk_packages(nipstack_core.__path__, "nipstack_core."):
         module = import_module(info.name)
         assert_installed_location(module, environment)
@@ -158,9 +168,13 @@ features:
         max_resource_bytes=1024,
     )
     source = replace(artifact, content="item LAB\n  value synthetic\nitem 42\n")
-    assert prepared_parser.parse({source.action_id: source}) == (
-        {"id": "LAB", "value": "synthetic"},
-    )
+    native_document = prepared_parser.parse({source.action_id: source})
+    assert native_document == ({"id": "LAB", "value": "synthetic"},)
+    prepare_observation_schema(
+        b'{"type":"array","items":{"type":"object","additionalProperties":false,'
+        b'"required":["id","value"],"properties":{"id":{"type":"string"},'
+        b'"value":{"type":"string"}}}}'
+    ).validate(native_document)
     prepared_json = prepare_parser(
         parser_registry.require("jmespath"),
         action_ids=("inventory", "status"),
@@ -169,10 +183,17 @@ features:
     )
     inventory = replace(artifact, action_id="inventory", content='{"name":"LAB"}')
     status = replace(artifact, action_id="status", content="null")
-    assert prepared_json.parse({"status": status, "inventory": inventory}) == {
-        "device": "LAB",
-        "status": None,
-    }
+    json_document = prepared_json.parse({"status": status, "inventory": inventory})
+    assert json_document == {"device": "LAB", "status": None}
+    schema = prepare_observation_schema(
+        b'{"type":"object","required":["device","status"],'
+        b'"properties":{"status":{"type":"null"},"device":{"type":"string"}},'
+        b'"additionalProperties":false}'
+    )
+    schema.validate(json_document)
+    assert schema.identity == SchemaIdentity(
+        digest="sha256:401def2e6efe883df774dad572861ce56355147d0ef033816c2ed99e73cf11d2"
+    )
     extended = compile_native(
         b"@record\nparent {{ id }}\n  @record items\n"
         b'  item {{ values | split(",") | expand_ranges("-") | map_int }}\n'

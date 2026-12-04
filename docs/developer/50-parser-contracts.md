@@ -1,4 +1,4 @@
-# Internal parser contracts and adapters (50A-50C)
+# Internal parser contracts, adapters and Observation Schemas (50A-50D)
 
 50A provides shared preparation, input validation and an immutable
 [ParserRegistry](../../src/nipstack_core/parsers/_registry.py). It registers no
@@ -188,6 +188,149 @@ Invalid regex or a malformed JSON literal is a template failure, not evidence
 of a budget overrun. Numeric overflow alone is not a budget overrun. Unexpected
 implementation failures propagate.
 
+## Observation Schema preparation (50D)
+
+Use the internal [Observation Schema validator](../../src/nipstack_core/validation/_observation.py)
+with already acquired Schema bytes and a parsed `JSONDocument`:
+
+```python
+from nipstack_core.validation._observation import prepare_observation_schema
+
+schema = prepare_observation_schema(
+    b'{"type":"object","additionalProperties":false,'
+    b'"properties":{"version":{"type":"string"}},"required":["version"]}'
+)
+schema.validate({"version": "LAB"})
+identity = schema.identity
+```
+
+The same prepared Schema accepts observations from both engines. Preparation
+checks the Schema once and owns its decoded data. Validation copies the
+observation to temporary ordinary dictionaries and lists. There is no
+coercion, default injection, filtering or mutation. Success returns `None`;
+mismatch or a budget failure does not consume or invalidate the prepared
+Schema. No observation is stored on the prepared instance.
+
+### Supported Draft 2020-12 subset
+
+| Family | Allowed keywords |
+| --- | --- |
+| Structure and references | `$schema`, `$defs`, `$ref` |
+| General assertions | `type`, `const`, `enum`, `allOf` |
+| Objects | `properties`, `required`, `additionalProperties`, `propertyNames`, `minProperties`, `maxProperties` |
+| Arrays | `items`, `prefixItems`, `minItems`, `maxItems` |
+| Strings | `minLength`, `maxLength`, `format` |
+| Numbers | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` |
+| Annotations | `$comment`, `title`, `description`, `default`, `examples`, `deprecated` |
+
+`$schema` and `$defs` are root-only. The dialect is always Draft 2020-12:
+`$schema` is optional and, if supplied, must be exactly
+`https://json-schema.org/draft/2020-12/schema`. The root must declare
+`type: "object"` or `type: "array"`, or be a chain of local `$ref` wrappers
+whose only assertion is the reference and whose target declares such a type.
+Subschemas can be Boolean or use type unions. The meta-schema checks supported
+keyword values; names and literal or annotation data are not interpreted as
+keywords.
+
+Each node that declares `object` (including in a union) or uses an object
+constraint, even just `required` or `propertyNames` without a `type`, must
+declare `additionalProperties`. `false` closes the object, `true` deliberately
+opens it, and a Schema value supports typed dynamic maps. The policy applies
+only at its own node; `allOf` does not merge property declarations. Boolean
+subschemas need no policy. `multipleOf` requires a positive integer divisor
+after decoding. Only `ipv4` and `ipv6` are asserted, for addresses without
+prefix lengths or zone identifiers. Optional format dependencies do not
+change the supported set.
+
+There are no user regular expressions, alternate dialects, anchors,
+recursive or external references, custom keywords or format plugins.
+`uniqueItems`, fractional `multipleOf`, `anyOf`, `oneOf`, conditionals,
+dependencies, `contains` and `unevaluated*` remain unsupported. This is not a
+general-purpose Draft 2020-12 implementation.
+
+### Local references and identity
+
+References must be URI fragments starting with literal `#/`. Decode `%HH`
+once as strict UTF-8 before splitting the pointer. The segments must be
+`$defs` and a direct member name. Decode `~1` before `~0` in that name.
+For example `#/$defs/a~1b` addresses `a/b`; `a%2Fb` would add a segment.
+Non-ASCII names use percent-encoded UTF-8, and names are not normalized.
+Check every reference, including those in unused definitions. The closed
+registry denies retrieval; the independent fragment policy also prevents
+observation Schemas from referencing embedded official meta-schema resources.
+After imports, preparing and validating require no file or network retrieval.
+
+The entire Schema must be strict UTF-8 JSON without a BOM, duplicate keys,
+isolated surrogates or non-finite numbers. Integer values must be within
+`±(2^53-1)`, including numbers written with fractions or exponents that
+decode to integral binary64 values. The same decoded values are validated
+and hashed; `1`, `1.0` and `1e0` are equivalent. `1e-400` and `-1e-400`
+round to zero, so neither can be a `multipleOf` divisor. `5e-324` stays
+nonzero. This domain applies to the Schema, not to observation integers.
+
+After all preparation checks, `rfc8785` canonicalizes the full Schema,
+including annotations, unused definitions and original reference strings. It
+sorts names by UTF-16 code units, preserves array order and exact Unicode,
+and does not inject `$schema`. SHA-256 covers only the resulting UTF-8 bytes.
+The existing `SchemaIdentity` reports `sha256:<lowercase hex>` and
+`schema-c14n-v1`. The label is not part of the hashed bytes. The identity
+represents canonical content, not semantic equivalence.
+
+### Limits, work reservations and diagnostics
+
+| Inclusive budget | Maximum | Enforcement point |
+| --- | ---: | --- |
+| Schema source and lexical depth | 65,536 bytes; 32 containers | Before decoding |
+| Schema positions and `$ref` occurrences | 512; 128 | Preparation, including unused definitions and Boolean positions |
+| Entries per `allOf`, `enum`, `prefixItems`, `required` | 8; 32; 32; 128 | Preparation |
+| Graph path depth and expanded size | 32; 2,048 positions | Preparation, per document or definition root |
+| Observation depth and value occurrences | 64 containers; 1,000,000 values | During snapshot |
+| Observation integer digits | 640, excluding sign | Before decimal conversion |
+| Compact observation JSON | 8,388,608 UTF-8 bytes | Fragment-based measurement before validation |
+| Validation work | 4,000,000 units | Before delegation to each upstream handler |
+| Exposed validation diagnostics and user regex | 1; 0 | Failure; preparation |
+
+Graph analysis rejects cycles and uses a bottom-up calculation over the
+actual positions, without expanding an evaluation tree. Repeated reference
+edges count on each expanded path. `$defs` membership alone does not count
+as applying that definition. Observation values include containers and
+nulls; object keys count only toward compact UTF-8 bytes, including required
+escaping. Shared acyclic subtrees count by occurrence.
+
+Each upstream handler costs one unit plus the following reservation, debited
+together before delegation. Child handlers debit the same budget under
+`$ref` and `allOf`; unused reservations are not refunded. Non-applicable
+object or array handlers cost only the base unit.
+
+| Handler | Additional units |
+| --- | --- |
+| `properties`, `required` | Number of declarations, whether present or not |
+| `additionalProperties` | Number of instance keys for a Boolean policy; twice that for a Schema object policy |
+| `propertyNames` | Number of instance keys |
+| `items` | Array length minus declared `prefixItems`, floored at zero, even when `items` is false |
+| `prefixItems` | Minimum of declared prefix count and array length |
+| `allOf` | Number of branches, including Boolean schemas |
+| `enum`, `const` | Total weight of all candidates, or weight of the single literal, respectively |
+
+Literal weights count values (including containers) and object keys, and
+are precomputed. Other handlers charge only the base unit; annotations do
+not invoke handlers. The pinned `jsonschema`/`referencing` versions own
+assertion and resolution behavior, and `rfc8785` owns canonicalization.
+Requalify the adapter on upgrades; `types-jsonschema` is development-only.
+
+Expected internal codes are `INVALID_SCHEMA`, `OBSERVATION_INVALID` and
+`RESOURCE_LIMIT`. Invalid Python arguments (including cycles, invalid keys
+and scalar roots) raise `NipStackCoreUsageError` instead of an assertion
+failure. The validator stops at the first yielded failure and exposes a fixed
+message and at most one supported keyword, no raw error text, data or path.
+Unexpected faults are not observation mismatches.
+
+The limits are **not a sandbox, time limit or CPU/RSS cap**. Some checks are
+after allocation. A single handler can perform expensive comparisons, sort
+keys or construct a large error before yielding. The work counter estimates
+work and does not bound aggregate cost across Features. Revisit trust and
+confinement for Profile activation and Runtime.
+
 ## Remaining gates
 
 The future HTTP connector (100) delivers bounded response text, not validated
@@ -198,7 +341,7 @@ The parser receives unmasked artifacts. Public raw exposure still requires the
 exposed source text `null` is serialized as `"content": "null"` while masked
 content is `"content": null`.
 
-Observation Schema validation and identity (50D) and offline composition of
-real parser and schema components (50E) remain separate. Static compatibility
-with acquisitions and Profile activation remain future gates (30D); explicit
-registration of either engine does not activate a Profile.
+Offline composition of the parser and Schema components remains separate
+(50E). Static compatibility with acquisitions and Profile activation remain
+future gates (30D); prepared components and a computed identity do not
+activate a Profile or lift deferred checks.
