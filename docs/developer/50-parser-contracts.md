@@ -1,4 +1,4 @@
-# Internal parser contracts, adapters and Observation Schemas (50A-50D)
+# Internal parsers, Observation Schemas and Feature composition (50A-50E)
 
 50A provides shared preparation, input validation and an immutable
 [ParserRegistry](../../src/nipstack_core/parsers/_registry.py). It registers no
@@ -331,6 +331,67 @@ keys or construct a large error before yielding. The work counter estimates
 work and does not bound aggregate cost across Features. Revisit trust and
 confinement for Profile activation and Runtime.
 
+## Offline Feature composition (50E)
+
+[prepare_feature()](../../src/nipstack_core/execution/_feature_pipeline.py)
+prepares one already selected Feature. The caller supplies a `LoadedProfile`,
+the exact Feature ID, an explicitly populated `ParserRegistry` and a byte
+limit for the complete template envelope, including any `<doc>` section.
+The registry is wired at the call site, as in the adapter examples above;
+there is no default factory or fallback.
+
+Given `loaded`, the `limits` used to load it, a `registry` with the declared
+engine, and an already acquired, unmasked `artifact` for `show_version`:
+
+```python
+from nipstack_core.execution._feature_pipeline import prepare_feature
+
+prepared = prepare_feature(
+    loaded,
+    feature_id="check.global.show_version",
+    parser_registry=registry,
+    max_template_resource_bytes=limits.max_resource_bytes,
+)
+document = prepared.process({"show_version": artifact})
+identity = prepared.schema_identity
+```
+
+Preparation checks the selected Feature and its ordered Action IDs, then
+locates its template and Schema by exact key in the same snapshot. It resolves
+the engine and prepares the parser before preparing the Schema. An absent
+resource key is a resolution error; empty bytes go to the relevant component
+for validation. The supplied envelope limit is forwarded unchanged and may be
+stricter than the load limit. `LoadedProfile` neither records the limits used
+nor attests secure-loader provenance. No prepared Feature is returned unless
+both components are ready. Preparation does not check unrelated Features or the
+Fingerprint. Different snapshots can define the same Feature ID independently.
+
+`process()` requires the exact declared Action IDs as mapping keys, not
+artifact IDs. It delegates input validation to the parser. In particular,
+JMESPath sees an Action-ID-keyed context even for one input; source text `null`
+is not masked `content=None`. Parsing runs before Schema validation. On success,
+the method returns the same frozen document object the parser produced, with
+no copy, coercion or filtering. Neither failure returns an observation.
+`schema_identity` is the already computed identity of the prepared Schema.
+The future orchestrator, not this pipeline, constructs `FeatureResult` with
+status, timestamps and source artifact references.
+
+Missing declarations or resources raise a fixed `FeaturePreparationError`
+(`FEATURE_NOT_FOUND`, `ACTION_NOT_FOUND`, `TEMPLATE_NOT_FOUND` or
+`SCHEMA_NOT_FOUND`). Invalid preparation argument shapes raise
+`NipStackCoreUsageError`; the shared parser preparation still owns invalid
+envelope limits. `ParserError` and `ObservationSchemaError` propagate unchanged,
+including their separate `RESOURCE_LIMIT` failures. A missing or invalid
+artifact is a parser input error, not a decision about acquisition or skipping.
+
+After loading and dependency imports, the built-in components prepare and
+process offline without filesystem or network access. Source file changes are
+invisible to the loaded snapshot. Prepared components can be used again after
+failure, and multiple Features can use the same acquired artifact without
+sharing per-call state. This does not promise concurrent safety, shared
+decoding, an aggregate budget or a hard time, CPU or memory bound. It does not
+qualify arbitrary untrusted Profiles.
+
 ## Remaining gates
 
 The future HTTP connector (100) delivers bounded response text, not validated
@@ -341,7 +402,7 @@ The parser receives unmasked artifacts. Public raw exposure still requires the
 exposed source text `null` is serialized as `"content": "null"` while masked
 content is `"content": null`.
 
-Offline composition of the parser and Schema components remains separate
-(50E). Static compatibility with acquisitions and Profile activation remain
-future gates (30D); prepared components and a computed identity do not
-activate a Profile or lift deferred checks.
+Static compatibility with acquisitions, production Connector capabilities and
+Profile activation remain future gates (30D). A prepared Feature does not
+activate a Profile or lift any of the seven set-wide deferred checks. Explicitly
+injected test capabilities are not production capabilities (A4).

@@ -1,1 +1,1 @@
-"""Execution package boundary (implementation pending)."""
+"""Internal offline Feature preparation and processing."""
