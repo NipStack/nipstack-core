@@ -38,7 +38,8 @@ def smoke_installed(expected_version: str) -> None:
         TargetDescriptor,
         contracts,
     )
-    from nipstack_core.parsers._registry import ParserRegistry, prepare_parser
+    from nipstack_core.execution._feature_pipeline import prepare_feature
+    from nipstack_core.parsers._registry import ParserRegistry
     from nipstack_core.parsers.jmespath._adapter import JMESPathParserEngine
     from nipstack_core.parsers.native._adapter import NativeParserEngine
     from nipstack_core.parsers.native.compiler import compile_native
@@ -50,7 +51,6 @@ def smoke_installed(expected_version: str) -> None:
     )
     from nipstack_core.profiles.loader import load_profile
     from nipstack_core.profiles.registry import PreparedProfileSet
-    from nipstack_core.validation._observation import prepare_observation_schema
 
     environment = Path(sys.prefix)
     assert_installed_location(nipstack_core, environment)
@@ -121,10 +121,26 @@ def smoke_installed(expected_version: str) -> None:
         artifact=ArtifactDefinition(kind="command_output"),
     )
     HTTPRequestDefinition(path="/api/status", query=[("item", "first"), ("item", "second")])
+    native_template = (
+        b'<template>\n@record\nitem {{ id | regex="[A-Z]+" }}\n'
+        b"  value {{ value | phrase }}\n@end\n</template>\n"
+    )
+    native_schema = (
+        b'{"type":"array","items":{"type":"object","additionalProperties":false,'
+        b'"required":["id","value"],"properties":{"id":{"type":"string"},'
+        b'"value":{"type":"string"}}}}'
+    )
+    json_template = b"<template>\n{device: inventory.name, status: status}\n</template>\n"
+    json_schema = (
+        b'{"type":"object","required":["device","status"],'
+        b'"properties":{"status":{"type":"null"},"device":{"type":"string"}},'
+        b'"additionalProperties":false}'
+    )
     with TemporaryDirectory(prefix="nipstack-installed-profile-") as directory:
-        root = Path(directory).resolve()
-        (root / "parser.data").write_bytes(b"opaque parser")
-        (root / "schema.data").write_bytes(b"opaque schema")
+        root = Path(directory).resolve() / "cli"
+        root.mkdir()
+        (root / "parser.data").write_bytes(native_template)
+        (root / "schema.data").write_bytes(native_schema)
         (root / "profile.yaml").write_text(
             """spec_version: 1
 id: example.installed
@@ -145,10 +161,36 @@ features:
             encoding="utf-8",
         )
         loaded = load_profile(root)
-        assert loaded.resources == {
-            "parser.data": b"opaque parser",
-            "schema.data": b"opaque schema",
-        }
+        assert loaded.resources == {"parser.data": native_template, "schema.data": native_schema}
+
+        root = root.parent / "api"
+        root.mkdir()
+        (root / "parser.data").write_bytes(json_template)
+        (root / "schema.data").write_bytes(json_schema)
+        (root / "profile.yaml").write_text(
+            """spec_version: 1
+id: example.installed.api
+version: "1.0.0"
+metadata: {name: Installed API smoke, vendor: example, platform_id: example, access_variant: api}
+connection: {connector: http}
+actions:
+  inventory:
+    type: http
+    request: {path: /inventory}
+    artifact: {kind: api_response}
+  status:
+    type: http
+    request: {path: /status}
+    artifact: {kind: api_response}
+features:
+  check.global.status:
+    inputs: [inventory, status]
+    parser: {engine: jmespath, template: parser.data}
+    schema: schema.data
+""",
+            encoding="utf-8",
+        )
+        loaded_api = load_profile(root)
     prepared = PreparedProfileSet(candidates=[loaded])
     assert prepared.issues == ()
     assert prepared.lookup("example.installed").profile is loaded
@@ -158,40 +200,36 @@ features:
     parser_registry = ParserRegistry(
         engines={"native": NativeParserEngine(), "jmespath": JMESPathParserEngine()}
     )
-    prepared_parser = prepare_parser(
-        parser_registry.require("native"),
-        action_ids=(artifact.action_id,),
-        resource=(
-            b'<template>\n@record\nitem {{ id | regex="[A-Z]+" }}\n'
-            b"  value {{ value | phrase }}\n@end\n</template>\n"
-        ),
-        max_resource_bytes=1024,
+    prepared_native = prepare_feature(
+        loaded,
+        feature_id=feature.feature_id,
+        parser_registry=parser_registry,
+        max_template_resource_bytes=1024,
     )
     source = replace(artifact, content="item LAB\n  value synthetic\nitem 42\n")
-    native_document = prepared_parser.parse({source.action_id: source})
+    native_document = prepared_native.process({source.action_id: source})
     assert native_document == ({"id": "LAB", "value": "synthetic"},)
-    prepare_observation_schema(
-        b'{"type":"array","items":{"type":"object","additionalProperties":false,'
-        b'"required":["id","value"],"properties":{"id":{"type":"string"},'
-        b'"value":{"type":"string"}}}}'
-    ).validate(native_document)
-    prepared_json = prepare_parser(
-        parser_registry.require("jmespath"),
-        action_ids=("inventory", "status"),
-        resource=b"<template>\n{device: inventory.name, status: status}\n</template>\n",
-        max_resource_bytes=1024,
+    assert prepared_native.schema_identity == SchemaIdentity(
+        digest="sha256:c5444444e6d0b532d2479bd5696ec22d62e3ef8206523c3a9faca572cecc3db6"
     )
-    inventory = replace(artifact, action_id="inventory", content='{"name":"LAB"}')
-    status = replace(artifact, action_id="status", content="null")
-    json_document = prepared_json.parse({"status": status, "inventory": inventory})
+    prepared_json = prepare_feature(
+        loaded_api,
+        feature_id="check.global.status",
+        parser_registry=parser_registry,
+        max_template_resource_bytes=1024,
+    )
+    inventory = replace(
+        artifact,
+        artifact_id="raw-inventory",
+        action_id="inventory",
+        kind="api_response",
+        content_type="application/json",
+        content='{"name":"LAB"}',
+    )
+    status = replace(inventory, artifact_id="raw-status", action_id="status", content="null")
+    json_document = prepared_json.process({"status": status, "inventory": inventory})
     assert json_document == {"device": "LAB", "status": None}
-    schema = prepare_observation_schema(
-        b'{"type":"object","required":["device","status"],'
-        b'"properties":{"status":{"type":"null"},"device":{"type":"string"}},'
-        b'"additionalProperties":false}'
-    )
-    schema.validate(json_document)
-    assert schema.identity == SchemaIdentity(
+    assert prepared_json.schema_identity == SchemaIdentity(
         digest="sha256:401def2e6efe883df774dad572861ce56355147d0ef033816c2ed99e73cf11d2"
     )
     extended = compile_native(

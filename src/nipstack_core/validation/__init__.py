@@ -1,1 +1,1 @@
-"""Validation package boundary (implementation pending)."""
+"""Internal offline Observation Schema preparation, identity and validation."""
