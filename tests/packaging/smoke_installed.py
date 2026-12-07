@@ -38,6 +38,7 @@ def smoke_installed(expected_version: str) -> None:
         TargetDescriptor,
         contracts,
     )
+    from nipstack_core.connectors._capabilities import CapabilitySnapshot
     from nipstack_core.execution._feature_pipeline import prepare_feature
     from nipstack_core.parsers._registry import ParserRegistry
     from nipstack_core.parsers.jmespath._adapter import JMESPathParserEngine
@@ -49,7 +50,8 @@ def smoke_installed(expected_version: str) -> None:
         CLIActionDefinition,
         HTTPRequestDefinition,
     )
-    from nipstack_core.profiles.loader import load_profile
+    from nipstack_core.profiles._admission import AdmissionIssue, ProfileRegistry
+    from nipstack_core.profiles.loader import LoadLimits, load_profile
     from nipstack_core.profiles.registry import PreparedProfileSet
 
     environment = Path(sys.prefix)
@@ -200,6 +202,20 @@ features:
     parser_registry = ParserRegistry(
         engines={"native": NativeParserEngine(), "jmespath": JMESPathParserEngine()}
     )
+    candidates = PreparedProfileSet(candidates=(loaded, loaded_api))
+    assert len(candidates.profiles) == 2 and not candidates.issues
+    registry = ProfileRegistry(
+        prepared=candidates,
+        parser_registry=parser_registry,
+        capabilities=CapabilitySnapshot(),
+        limits=LoadLimits(),
+    )
+    assert not registry.profiles
+    for candidate in (loaded, loaded_api):
+        unavailable = registry.lookup(candidate.definition.profile_id)
+        assert unavailable.status == "UNAVAILABLE" and unavailable.profile is None
+        (issue,) = unavailable.issues
+        assert isinstance(issue, AdmissionIssue) and issue.code == "CONNECTOR_UNAVAILABLE"
     prepared_native = prepare_feature(
         loaded,
         feature_id=feature.feature_id,

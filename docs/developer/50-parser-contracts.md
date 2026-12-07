@@ -168,8 +168,8 @@ recursion can still occur after lexical checking and is a resource failure.
 A single visit can perform expensive work, such as sorting, joining or
 serialization. Intermediate results and individual output encoding fragments
 may be allocated before a limit can reject them. These budgets do not bound
-the aggregate cost across Features. Revisit trust and confinement for
-Profile activation (30D) and Runtime, including unusually large responses.
+the aggregate cost across Features, and 30D does not extend those guarantees.
+Revisit trust and confinement in Runtime, including unusually large responses.
 
 ## Errors
 
@@ -402,7 +402,9 @@ The parser receives unmasked artifacts. Public raw exposure still requires the
 exposed source text `null` is serialized as `"content": "null"` while masked
 content is `"content": null`.
 
-Static compatibility with acquisitions, production Connector capabilities and
-Profile activation remain future gates (30D). A prepared Feature does not
-activate a Profile or lift any of the seven set-wide deferred checks. Explicitly
-injected test capabilities are not production capabilities (A4).
+The [30D offline gate](30-profile-models.md#30d-offline-validation-and-admission)
+checks static acquisition compatibility and admits whole Profiles against
+explicit capability descriptors. A prepared Feature alone does not admit a
+Profile or change any of the seven set-wide 30C deferred checks. Explicitly
+injected test capabilities are not production capabilities (A4); actual
+Connector registration and runtime checks remain future work.
