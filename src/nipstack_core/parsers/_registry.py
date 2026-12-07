@@ -30,16 +30,11 @@ class ParserRegistry:
     _engines: Mapping[ParserEngineId, ParserEngine] = field(repr=False)
 
     def __init__(self, *, engines: Mapping[ParserEngineId, ParserEngine]) -> None:
-        if not isinstance(engines, Mapping):
-            raise ParserError("INVALID_ARGUMENT")
-        copied: dict[ParserEngineId, ParserEngine] = {}
-        for engine_id, engine in engines.items():
-            if type(engine_id) is not str or engine_id not in _CAPABILITIES:
-                raise ParserError("INVALID_ARGUMENT")
-            if _get_capabilities(engine) != _CAPABILITIES[engine_id]:
-                raise ParserError("INVALID_ARGUMENT")
-            copied[engine_id] = engine
-        object.__setattr__(self, "_engines", MappingProxyType(copied))
+        object.__setattr__(self, "_engines", MappingProxyType(_checked_engines(engines)))
+
+    def _validate_registrations(self) -> None:
+        """Recheck the injected providers without exposing the registry mapping."""
+        _checked_engines(getattr(self, "_engines", None))
 
     def require(self, engine_id: ParserEngineId, /) -> ParserEngine:
         """Resolve an exact V1 identifier or reject an invalid or unavailable engine."""
@@ -49,6 +44,21 @@ class ParserRegistry:
         if engine is None:
             raise ParserError("ENGINE_UNAVAILABLE")
         return engine
+
+
+def _checked_engines(
+    engines: Mapping[ParserEngineId, ParserEngine] | None,
+) -> dict[ParserEngineId, ParserEngine]:
+    if not isinstance(engines, Mapping):
+        raise ParserError("INVALID_ARGUMENT")
+    copied: dict[ParserEngineId, ParserEngine] = {}
+    for engine_id, engine in engines.items():
+        if type(engine_id) is not str or engine_id not in _CAPABILITIES:
+            raise ParserError("INVALID_ARGUMENT")
+        if _get_capabilities(engine) != _CAPABILITIES[engine_id]:
+            raise ParserError("INVALID_ARGUMENT")
+        copied[engine_id] = engine
+    return copied
 
 
 def _get_capabilities(engine: ParserEngine) -> ParserCapabilities:

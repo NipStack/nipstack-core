@@ -689,7 +689,93 @@ The read-only `prepared.deferred_checks` tuple is fixed on the set alone:
 These name families not implemented by 30C, regardless of the set's contents.
 They do not assert which checks apply to any individual candidate, especially
 an invalid, conflicting or unknown Profile. Lookups have no `deferred_checks`.
-30D/50 must determine actual applicability and complete the appropriate gates
-using their own approved types and contracts. 30C supplies no registration,
-capability hook, fake success or bypass for those gates, and no Catalog,
-Profile source framework, planner, connector or collection API.
+The offline admission gate below determines actual applicability without
+altering the 30C tuple or interpreting it as a per-Profile checklist.
+
+## 30D: Offline validation and admission
+
+The internal `ProfileRegistry` in
+[`profiles/_admission.py`](../../src/nipstack_core/profiles/_admission.py)
+consumes one `PreparedProfileSet`, an explicit `ParserRegistry`, an owned
+`CapabilitySnapshot`, and an explicit `LoadLimits` policy. It validates
+configuration before any candidate, even for an empty set. Bad configuration
+raises `NipStackCoreUsageError`; an unexpected component or invariant failure
+aborts the build. Neither is reported as a Profile rejection.
+
+Admission is fail-fast per Profile, in lexical Profile ID order. Require at
+least one Feature, check snapshot limits, validate any fingerprint declaration,
+check the resolved connection and all Actions (including unused Actions), then
+prepare every Feature using the [50E path](50-parser-contracts.md). Actions and
+Features are checked by lexical ID; declared mappings and input order remain
+untouched. Each admitted Profile owns a read-only mapping of its actual
+`PreparedFeature` values, with the original `LoadedProfile` and a static
+acquisition binding. The gate does not read resources again, evaluate acquired
+data, or rehash Schema identities. Publication is atomic per Profile, and
+expected rejections do not block independent Profiles.
+
+### Acquisition descriptors and explicit composition
+
+[`CapabilitySnapshot`](../../src/nipstack_core/connectors/_capabilities.py)
+contains at most one provider per transport family. Each provider owns a
+read-only map of exact selectors, with an optional explicit default:
+
+- **SSH:** a driver supports ordinary CLI Actions, declares accepted credential
+  kinds (`username_password`, `ssh_key`), and separately advertises nonempty
+  `session_setup`, `context_enter` and `context_exit` operations it supports.
+- **HTTP:** a strategy declares one credential kind (`username_password`,
+  `bearer_token`, `no_auth`) and a map of `get`, `post_without_body` and/or
+  `post_with_json_body` forms to their supported options (`query`, `accept`,
+  `content_type`). Nonempty query requires ordered pairs and repetitions.
+  Header names are case insensitive, including headers with empty values.
+  An empty object or array is still a body.
+
+Only an absent selector can use the explicit default. An unknown explicit
+selector never falls back, and a dangling default is a configuration error.
+A resolved variant that cannot cover a declared operation is incompatible,
+not unavailable. Both parser engines need an unmasked source `str` on
+successful acquisition. That guarantee is neither JSON validity nor permission
+to expose raw data. JSON decoding and actual input and Observation checks
+remain at use time. Transport, `kind`, headers and Profile ID do not establish
+content format.
+
+There are no built-in capability providers, fake Connectors, or activation
+overrides. Tests inject synthetic descriptors into the same gate (A4); an
+empty acquisition snapshot cannot admit a Profile. Future 70A composition must
+derive descriptors from the same immutable registrations it retains beside
+the Registry for runtime use (90 for SSH, 100 for HTTP). The binding's family,
+provider ID and effective selector alone do not establish implementation
+identity. Substitution requires a rebuild. Admission is static eligibility
+within that composition, not proof of target, credential, or device readiness.
+
+### Fingerprint, budgets, and diagnostics
+
+An optional fingerprint refers to an ordinary Action that must supply text.
+The static gate permits at most 32 criteria total and 256 strict UTF-8 bytes
+per criterion, both inclusive, using the existing nonempty text contract
+without peripheral whitespace, controls or surrogates. It rejects exact
+duplicates within either list and an exclude that is a substring of an include,
+including equality. Future matching is case-sensitive literal Unicode: all
+includes must occur, and no exclude may occur. No regex, normalization,
+evaluator, or comparison budget is introduced here; 80 owns runtime behavior.
+
+The five inclusive admission limits are, in order, `max_actions`,
+`max_features`, `max_resource_files`, `max_resource_bytes`, and `max_total_bytes`.
+All retained resources count, including unused entries; each distinct key
+counts once, even for equal bytes. Individual sizes are checked before the
+total. `max_resource_bytes` is also passed unchanged to 50E for the template
+envelope; parser and Schema limits are still independent. The gate sees only
+retained bytes. It cannot establish original manifest accounting, YAML or
+filesystem checks, or secure-loader provenance. Trusted composition must
+approve Profiles and their Actions and bound candidate count and total volume
+before 30C. Neither arbitrary untrusted Profiles nor aggregate work, strict
+time, CPU, or memory limits are qualified.
+
+Exact lookups return `ADMITTED` (the only outcome with a Profile), `INVALID`,
+`UNAVAILABLE`, `CONFLICT`, or `UNKNOWN`. Existing 30C issues and conflict
+decisions are reused unchanged, including anonymous failures with no lookup
+ID. Each expected semantic rejection stores only the first fixed code and
+message, its Profile association, and where useful a closed detail or a
+zero-based lexical Action/Feature ordinal. It stores no raw exception, path
+or content. `UNAVAILABLE` does not imply later checks passed. There is no
+winner for conflicts, implicit reload, promotion or global Feature cache.
+Changing sources, capabilities, or policy requires an explicit rebuild.

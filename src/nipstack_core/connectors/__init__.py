@@ -1,1 +1,1 @@
-"""Connectors package boundary (implementation pending)."""
+"""Internal acquisition capability descriptors; transport implementations are pending."""
