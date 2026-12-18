@@ -1,1 +1,1 @@
-"""Planning package boundary (implementation pending)."""
+"""Internal offline Feature resolution and planning boundary."""
