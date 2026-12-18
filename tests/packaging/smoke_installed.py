@@ -45,6 +45,7 @@ def smoke_installed(expected_version: str) -> None:
     from nipstack_core.parsers.native._adapter import NativeParserEngine
     from nipstack_core.parsers.native.compiler import compile_native
     from nipstack_core.parsers.native.runtime import parse_native
+    from nipstack_core.planning import _resolver
     from nipstack_core.profiles import (
         ArtifactDefinition,
         CLIActionDefinition,
@@ -56,6 +57,8 @@ def smoke_installed(expected_version: str) -> None:
 
     environment = Path(sys.prefix)
     assert_installed_location(nipstack_core, environment)
+    assert_installed_location(_resolver, environment)
+    assert callable(_resolver.resolve_features)
     runtime_requirements = requires("nipstack-core") or []
     for dependency, pin in {
         "jmespath": "1.1.0",
