@@ -45,7 +45,7 @@ def smoke_installed(expected_version: str) -> None:
     from nipstack_core.parsers.native._adapter import NativeParserEngine
     from nipstack_core.parsers.native.compiler import compile_native
     from nipstack_core.parsers.native.runtime import parse_native
-    from nipstack_core.planning import _resolver
+    from nipstack_core.planning import _planner, _resolver
     from nipstack_core.profiles import (
         ArtifactDefinition,
         CLIActionDefinition,
@@ -57,6 +57,7 @@ def smoke_installed(expected_version: str) -> None:
 
     environment = Path(sys.prefix)
     assert_installed_location(nipstack_core, environment)
+    assert_installed_location(_planner, environment)
     assert_installed_location(_resolver, environment)
     assert callable(_resolver.resolve_features)
     runtime_requirements = requires("nipstack-core") or []
@@ -215,10 +216,17 @@ features:
     )
     assert not registry.profiles
     for candidate in (loaded, loaded_api):
-        unavailable = registry.lookup(candidate.definition.profile_id)
+        profile_id = candidate.definition.profile_id
+        unavailable = registry.lookup(profile_id)
         assert unavailable.status == "UNAVAILABLE" and unavailable.profile is None
         (issue,) = unavailable.issues
         assert isinstance(issue, AdmissionIssue) and issue.code == "CONNECTOR_UNAVAILABLE"
+        assert (
+            _planner.build_execution_plan(
+                registry, profile_id=profile_id, selection=FeatureSelection.all()
+            )
+            is unavailable
+        )
     prepared_native = prepare_feature(
         loaded,
         feature_id=feature.feature_id,
