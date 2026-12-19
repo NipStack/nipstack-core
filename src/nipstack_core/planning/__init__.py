@@ -1,1 +1,1 @@
-"""Internal offline Feature resolution and planning boundary."""
+"""Internal offline Feature resolution and deterministic execution plans."""

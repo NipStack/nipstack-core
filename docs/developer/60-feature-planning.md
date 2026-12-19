@@ -36,10 +36,57 @@ synthetic descriptors (A4); this does not establish production transport
 capabilities. The installed-package smoke checks the module's installed
 location without injecting a provider.
 
-## Remaining work
+## Deterministic execution plans (60B)
 
-60B will resolve the Profile through the Registry and use this resolver to
-build the immutable plan, including Action union, input order and the
-fingerprint Action's role. 60A does none of these. Public operational error
-translation (including `SELECTION_INVALID` at `PLANNING`) and acquisition
-remain work for the future Collector.
+The internal [`build_execution_plan()`](../../src/nipstack_core/planning/_planner.py)
+takes a `ProfileRegistry`, an exact `profile_id` and an explicit
+`FeatureSelection`. It makes one Registry lookup. For `UNKNOWN`, `INVALID`,
+`CONFLICT` or `UNAVAILABLE`, it returns that same `ProfileLookup` with its
+existing issues and does not resolve Features. For `ADMITTED`, it calls the
+60A resolver with the exact returned `ValidatedProfile`. It propagates
+`SelectionResolutionError` unchanged; there is no partial plan or fallback.
+Wrong argument shapes and broken invariants remain distinct from these
+outcomes. Selected prepared Feature IDs and ordered inputs must agree with
+their declarations, and all required Actions must exist. An inconsistency
+fails rather than causing a reload, repair or new preparation.
+
+The frozen `ExecutionPlan` retains the admitted Profile by reference and
+derives `profile_identity` from its declared ID and version. The keys of its
+owned read-only `feature_inputs` mapping are the selected Feature IDs in
+declaration order. Its values are the original prepared input tuples, not
+the acquisition order. The plan holds no request, Target, credentials,
+artifacts, results or runtime controls.
+
+`action_ids` is the one authoritative acquisition sequence. It contains
+only the union of selected inputs plus the optional fingerprint Action.
+Deduplication uses Action ID only: two IDs with the same command or request
+remain distinct. The fingerprint, if declared, is first and appears once;
+all other required IDs follow Action declaration order. For example, if
+`check.interfaces.status` declares inputs `(a_inventory, z_status)` and the
+Profile declares Actions `(z_status, unused, a_inventory, identify)` with
+fingerprint `identify`, the plan is `(identify, z_status, a_inventory)`.
+The Feature still has inputs `(a_inventory, z_status)`. Without a declared
+fingerprint, `identify` has no special role.
+
+To compare plan structure, compare `profile_identity`, the ordered
+`tuple(feature_inputs.items())`, `action_ids` and `fingerprint_action_id`.
+Association with the same admitted snapshot is a separate check:
+`first.profile is second.profile`. Rebuilding a Registry can produce the
+same structure with different prepared components; there is no cache or
+structural equality for those components.
+
+Positive tests inject only isolated, synthetic acquisition descriptors (A4).
+The installed smoke uses the normal builder with the empty capability
+snapshot and confirms that both SSH and HTTP Profiles remain `UNAVAILABLE`.
+Planning neither runs Actions nor proves transport or device readiness.
+
+## Future consumption
+
+The future Collector will traverse `action_ids` once and use
+`fingerprint_action_id` as a role, not a second acquisition instruction.
+It must evaluate the first acquisition as the fingerprint when declared,
+before proceeding, and reuse its artifact for any Feature that lists the
+same input ID. Workstream 80 owns matching, acquisition attempt limits,
+processing, and public operational error translation (including
+`SELECTION_INVALID` at `PLANNING`). The runtime must keep the Registry and
+its corresponding capability registrations in the same composition.
