@@ -1,1 +1,1 @@
-"""Internal acquisition capability descriptors; transport implementations are pending."""
+"""Internal transport contracts and acquisition capabilities; no built-in implementations."""

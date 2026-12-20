@@ -38,7 +38,8 @@ def smoke_installed(expected_version: str) -> None:
         TargetDescriptor,
         contracts,
     )
-    from nipstack_core.connectors._capabilities import CapabilitySnapshot
+    from nipstack_core.connectors._timeouts import TransportLimits
+    from nipstack_core.execution._composition import TransportComposition
     from nipstack_core.execution._feature_pipeline import prepare_feature
     from nipstack_core.parsers._registry import ParserRegistry
     from nipstack_core.parsers.jmespath._adapter import JMESPathParserEngine
@@ -51,7 +52,7 @@ def smoke_installed(expected_version: str) -> None:
         CLIActionDefinition,
         HTTPRequestDefinition,
     )
-    from nipstack_core.profiles._admission import AdmissionIssue, ProfileRegistry
+    from nipstack_core.profiles._admission import AdmissionIssue
     from nipstack_core.profiles.loader import LoadLimits, load_profile
     from nipstack_core.profiles.registry import PreparedProfileSet
 
@@ -208,12 +209,21 @@ features:
     )
     candidates = PreparedProfileSet(candidates=(loaded, loaded_api))
     assert len(candidates.profiles) == 2 and not candidates.issues
-    registry = ProfileRegistry(
+    composition = TransportComposition(
+        implementations=(),
         prepared=candidates,
         parser_registry=parser_registry,
-        capabilities=CapabilitySnapshot(),
-        limits=LoadLimits(),
+        load_limits=LoadLimits(),
+        transport_limits=TransportLimits(
+            max_connect_timeout=2,
+            max_operation_timeout=3,
+            exceptional_cleanup_timeout=1,
+            max_source_bytes=1024,
+        ),
     )
+    assert composition.connectors.capabilities.ssh is None
+    assert composition.connectors.capabilities.http is None
+    registry = composition.profiles
     assert not registry.profiles
     for candidate in (loaded, loaded_api):
         profile_id = candidate.definition.profile_id
