@@ -9,6 +9,10 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
+_FAKE_TESTS = frozenset(
+    {"tests/test_fake_connector.py", "tests/test_fake_transport_integration.py"}
+)
+
 
 def verify_distribution_files(dist_dir: Path, package_dir: Path) -> tuple[Path, Path]:
     wheels = sorted(dist_dir.glob("*.whl"))
@@ -46,6 +50,9 @@ def verify_distribution_files(dist_dir: Path, package_dir: Path) -> tuple[Path, 
     roots = {PurePosixPath(name).parts[0] for name in sdist_names}
     assert len(roots) == 1, "Sdist must have exactly one root directory"
     source_names = {"/".join(PurePosixPath(name).parts[1:]) for name in sdist_names}
+    assert not (_FAKE_TESTS & (source_names | wheel_names)), (
+        "Tests requiring the Fake must not be distributed"
+    )
     expected_source = {f"src/{name}" for name in expected}
     assert expected_source <= source_names, (
         f"Sdist is missing package files: {sorted(expected_source - source_names)}"
