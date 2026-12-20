@@ -1,4 +1,4 @@
-# Internal transport boundary (70A)
+# Internal transport boundary (70A and 70B)
 
 70A defines synchronous transport contracts and offline checks. It does not
 open a connection or acquire data. All types here are internal; the public
@@ -142,5 +142,79 @@ own byte decoding, bounded reading/decompression, authentication/trust,
 deadline enforcement, evidence of baseline and applicable cleanup. A finite
 option value or a test probe does not prove wall-clock, CPU, memory, security
 or vendor guarantees. 80 owns RawArtifacts, retention and Collection budgets,
-fingerprint evaluation and orchestration. The complete test-only Fake and
-its integrated behavior qualification remain in 70B.
+fingerprint evaluation and orchestration.
+
+## Checkout-only simulated transport (70B)
+
+[`tests/fakes/`](../../tests/fakes/) provides `FakeConnector` and `FakeSession`.
+In tests, pass a Fake, an actual SSH or HTTP capability descriptor and
+explicit synthetic timeout defaults to the normal composition: construct the
+Fake with the descriptor, defaults and scenario, then put that instance in
+`TransportComposition(implementations=..., ...)`. Prepare and admit Profiles
+normally, resolve the exact admitted snapshot and Target, and use the existing
+helpers for Session options and Action timeouts. Nothing activates a Fake
+by Profile name, CLI flag or public API.
+
+A `Scenario` snapshots its Action mapping and step sequences. Key scripts
+only by exact synthetic Action ID; never use credentials or other sensitive
+values as IDs. `ActionScript(source="", baseline="preserved")` is an example
+of a fixed outcome on an already connected Session. A sequence of scripts
+gives consecutive outcomes for that ID, independently for every Session.
+Missing or exhausted scripts and incompatible declarations fail the test.
+Each `Step` describes simulated seconds and an optional code or closed
+synthetic fault; each failure is newly constructed.
+
+For CLI, supply one step per declared setup, enter or exit command. The Fake
+does not interpret command text. `baseline="preserved"` is evidence that the
+baseline never became uncertain; `baseline="restored_by_exit"` requires all
+exit steps to complete successfully. `cleanup_safe=True` permits those steps
+once after a failed enter or main. If baseline is uncertain after main and any
+applicable exit, the Action fails without returning source. A normal exit
+already attempted is never started again. SSH uses an explicit connect step;
+HTTP can connect on open or explicitly on its first request. Already connected
+Sessions do not simulate another connection. Every caller still runs explicit
+setup, including empty setup, and closes each successfully opened Session.
+
+### Scenarios to reuse in Collector tests
+
+| Scenario | Expected observation |
+| --- | --- |
+| Two interleaved Sessions; fixed and finite scripts | Independent Session state and cursors; repeat calls to the same ID remain visible |
+| Connection or auth failure after taking ownership | No Session returned; applicable `open_cleanup` runs under the exceptional budget; double failure keeps the primary classification |
+| Setup failure, or execute before setup | Failed setup taints the Session; forbidden execute creates no Action effect |
+| Failed CLI entry or main | Main is skipped after failed entry; only safe, applicable exit runs under the exceptional budget |
+| Expiry in main before exit | Successful exceptional exit can restore `READY`; the expired Action still fails |
+| Main succeeds, then normal exit fails or expires | No acquisition; Session becomes `TAINTED`; neither exceptional exit nor close replays exit |
+| Expected primary and cleanup errors, defects, or signals | Secondary-cleanup flag, ordered internal exception group, or preserved signal as appropriate; later close failure is separate |
+| Deferred HTTP connection | `http_action_connect_budget()` chooses the shorter bound; elapsed connection time reduces the Action budget |
+| Complete, empty, Unicode or oversized source | `AcquiredText` preserves successful source and rejects invalid Unicode or excess bytes without truncation |
+| Repeated close or Action after failure/closure | Every invocation is visible; close has at most one effect, and forbidden Action calls have none |
+
+The Connector journal observes opening attempts. Each Session journal
+separates interface `call` entries from `effect` entries such as entry, main
+and exit. The immutable snapshots record synthetic operation labels, IDs and
+ordinals, and safe numeric budgets, not Targets, credentials, source, command
+or request contents. A step that reaches its remaining budget expires during
+that step; there is no real clock, sleep, or new normal budget between steps.
+Final close uses the Session operation timeout, not the exceptional exit
+window. The Fake neither orders nor deduplicates Actions.
+
+Run the
+[scenario tests](../../tests/test_fake_connector.py) and
+[integration tests](../../tests/test_fake_transport_integration.py) with
+`uv run --no-sync pytest -q tests/test_fake_connector.py tests/test_fake_transport_integration.py`.
+The integration tests load and admit synthetic SSH/Native and HTTP/JMESPath
+Profiles and follow actual plans using the exact declared Actions. They
+exercise shared inputs, identical requests under different IDs, an unused
+Action, and a fingerprint Action also used by Features. They block I/O,
+secret inspection, re-preparation and Feature processing after admission
+and planning. The Fake does not know which Action is the fingerprint.
+
+The wheel and sdist ship no Fake. The sdist excludes `tests/fakes/` and only
+its two directly dependent test modules. Independent installed-package
+smokes, not the checkout's Fake tests, preserve the proof that an empty
+composition cannot plan SSH or HTTP. The Fake qualifies simulated contract
+behavior only: 80 still owns Collector sequencing, cancellation, full-plan
+preflight, fingerprint matching, retention and public results. 90/100 must
+verify real protocols, vendor compatibility, trust and authentication,
+deadlines, bounded reads and memory use.

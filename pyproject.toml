@@ -23,6 +23,9 @@ build-backend = "hatchling.build"
 packages = ["src/nipstack_core"]
 exclude = ["**/AGENTS.md"]
 
+[tool.hatch.build.targets.sdist]
+exclude = ["/tests/fakes", "/tests/test_fake_connector.py", "/tests/test_fake_transport_integration.py"]
+
 [tool.uv]
 build-constraint-dependencies = ["setuptools==80.9.0", "wheel==0.45.1"]
 

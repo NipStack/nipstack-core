@@ -87,6 +87,8 @@ def test_missing_modules_resources_and_typing_marker_fail(
         ("wheel", "nipstack_core/AGENTS.md"),
         ("wheel", "tests/fakes/connector.py"),
         ("sdist", "nipstack_core-0.1.0/tests/fakes/connector.py"),
+        ("wheel", "tests/test_fake_connector.py"),
+        ("sdist", "nipstack_core-0.1.0/tests/test_fake_transport_integration.py"),
     ],
 )
 def test_forbidden_archive_content_fails(
