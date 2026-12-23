@@ -479,7 +479,7 @@ class FakeSession:
             elif script.baseline == "preserved":
                 confirm()
             if script.baseline == "uncertain":
-                raise TransportError(ErrorCode.CLEANUP_ERROR, ErrorStage.CLEANUP)
+                raise RuntimeError("A successful simulated Action requires a confirmed baseline.")
             if script.source is None:
                 raise AssertionError("A successful main operation requires explicit source text.")
             return AcquiredText(

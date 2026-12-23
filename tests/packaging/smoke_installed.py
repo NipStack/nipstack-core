@@ -26,19 +26,30 @@ def smoke_installed(expected_version: str) -> None:
 
     import nipstack_core
     from nipstack_core import (
+        CollectionRequest,
         CollectionResult,
         CollectionStatus,
+        ConnectionTarget,
+        ErrorCode,
+        ErrorStage,
         ExecutionMetadata,
         FeatureResult,
         FeatureSelection,
         FeatureStatus,
+        HTTPEndpoint,
+        NoAuth,
         ProfileIdentity,
         RawArtifact,
+        RetryHint,
         SchemaIdentity,
+        SecretValue,
+        SSHEndpoint,
         TargetDescriptor,
+        UsernamePasswordAuth,
         contracts,
     )
     from nipstack_core.connectors._timeouts import TransportLimits
+    from nipstack_core.execution._acquisition import acquire
     from nipstack_core.execution._composition import TransportComposition
     from nipstack_core.execution._feature_pipeline import prepare_feature
     from nipstack_core.parsers._registry import ParserRegistry
@@ -84,6 +95,8 @@ def smoke_installed(expected_version: str) -> None:
     assert resources.files(nipstack_core).joinpath("py.typed").is_file()
     assert version("nipstack-core") == expected_version
     assert set(nipstack_core.__all__) == set(contracts.__all__)
+    assert not hasattr(nipstack_core, "collect") and not hasattr(nipstack_core, "acquire")
+    assert not hasattr(nipstack_core, "FakeConnector")
     for name in nipstack_core.__all__:
         assert getattr(nipstack_core, name) is getattr(contracts, name)
 
@@ -225,7 +238,16 @@ features:
     assert composition.connectors.capabilities.http is None
     registry = composition.profiles
     assert not registry.profiles
-    for candidate in (loaded, loaded_api):
+    targets = (
+        ConnectionTarget(
+            endpoint=SSHEndpoint(host="switch.example.invalid"),
+            authentication=UsernamePasswordAuth(username="synthetic", password=SecretValue("test")),
+        ),
+        ConnectionTarget(
+            endpoint=HTTPEndpoint(host="api.example.invalid"), authentication=NoAuth()
+        ),
+    )
+    for candidate, target in zip((loaded, loaded_api), targets, strict=True):
         profile_id = candidate.definition.profile_id
         unavailable = registry.lookup(profile_id)
         assert unavailable.status == "UNAVAILABLE" and unavailable.profile is None
@@ -237,6 +259,18 @@ features:
             )
             is unavailable
         )
+        report = acquire(
+            CollectionRequest(
+                profile_id=profile_id, selection=FeatureSelection.all(), target=target
+            ),
+            composition=composition,
+        )
+        assert report.plan is None and report.profile_identity.version is None
+        assert report.stop_cause is not None
+        assert report.stop_cause.code is ErrorCode("PROFILE_UNAVAILABLE")
+        assert report.stop_cause.stage is ErrorStage.PROFILE
+        assert report.stop_cause.retry_hint is RetryHint.NEVER
+        assert not report.outcomes and not report.processing_eligible
     prepared_native = prepare_feature(
         loaded,
         feature_id=feature.feature_id,
