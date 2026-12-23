@@ -1,4 +1,4 @@
-# Internal Collection acquisition (80A)
+# Internal Collection acquisition and processing (80A–80B)
 
 [`acquire()`](../../src/nipstack_core/execution/_acquisition.py) is the
 internal acquisition phase for one `CollectionRequest` and one explicit
@@ -96,6 +96,100 @@ inputs. There is no retained Session, request, Target, execution control or raw
 exception. The report's display hides the plan and outcomes; the actual
 unmasked Artifacts may contain sensitive data and must not be logged.
 
+## Feature processing and error precedence (80B)
+
+The internal [`execute_collection()`](../../src/nipstack_core/execution/_collector.py)
+calls `acquire()` once with the exact composition, clock and limits. After
+the applicable close attempt, it visits Features in plan order and passes
+each eligible `PreparedFeature` only its complete, unmasked inputs, in
+declared input order. `process()` runs the already prepared parser and
+validates the output once. No local step plans, admits, compiles, opens a
+Session or polls cancellation again. Valid empty objects and arrays are
+successful observations.
+
+Every resolved Feature has one result. A Feature that cannot start is
+`SKIPPED`; the first applicable condition wins:
+
+1. An actual failed input becomes `DEPENDENCY_FAILED`, using the first
+   failure in declared input order, even if cancellation followed.
+2. Otherwise, input not attempted due to accepted cancellation is `CANCELLED`.
+3. Otherwise, input not attempted due to another stop is `DEPENDENCY_FAILED`,
+   using the first missing input and the global stop cause. An unexplained
+   missing input is an internal invariant defect, not a dependency failure.
+4. With complete inputs, a required unconfirmed fingerprint preserves the
+   cause explaining non-confirmation and blocks local work.
+5. Otherwise, an internal processing barrier produces `INTERNAL_ERROR`.
+
+`DEPENDENCY_FAILED` preserves the underlying stage, retry hint and
+`cause_code`; `action_id` is included only if valid for the bounded public
+context. Other eligible Features may still process after an acquisition
+stop, including cancellation or a control failure. Expected close failures
+are diagnostic; an unexpected close defect blocks processing. First global
+cause, ordered diagnostics and signal propagation are preserved.
+
+An attempted Feature can fail independently. Ordinary parser rejection is
+`PARSE_ERROR` at `PARSING`; observation rejection is
+`SCHEMA_VALIDATION_ERROR` at `VALIDATION`. A resource limit is
+`RESOURCE_LIMIT_EXCEEDED` at the stage that rejected the data. These
+failures have `NEVER` retry hints. Prepared-component contract violations
+and other isolable defects are `INTERNAL_ERROR / INTERNAL / UNKNOWN`,
+not bad source data. If trustworthy assembly is impossible, execution
+raises rather than inventing provenance or metadata.
+
+### FeatureData retention
+
+The same `RuntimeLimits` also caps validated data at **8 MiB per Feature**
+and **64 MiB per Collection** by default. Raw, transport, parser and Schema
+budgets remain independent. The measure is UTF-8 byte length after compact
+standard JSON encoding: `ensure_ascii=False`, `allow_nan=False`,
+`separators=(",", ":")`, `sort_keys=False`. It includes keys, escaping and
+punctuation but not the envelope, raw content or a trailing newline. The
+counter walks the immutable containers and encodes bounded string fragments
+instead of creating an extra complete JSON document.
+
+Measure after Schema validation and before the successful `FeatureResult`
+constructor. Check the inclusive individual limit before the remaining
+Collection budget. Charge only after successful construction; the same
+document retained by two Features is charged twice. With 12 bytes of
+Collection capacity, a 10-byte success leaves room for a 2-byte result after
+a 7-byte rejection. These are logical payload limits, not memory, CPU or
+wall-clock bounds.
+
+### Provenance and raw projection
+
+All Feature statuses carry the exact prepared `SchemaIdentity`. For failed
+and skipped Features this identifies the intended Schema, not proof of
+validation. References contain the actual accepted Artifact IDs in declared
+input order, even when another input failed or the content is masked.
+
+After local processing, project all accepted Artifacts in acquisition
+order, including an independent fingerprint. Content is visible only with
+`PROFILE_DEFAULT` and the exact admitted Action's `expose_by_default: true`.
+A required unconfirmed fingerprint masks every Artifact. A processing
+barrier alone does not change permission if provenance is reliable.
+Masking sets content to `None` without changing metadata, references or the
+internal Artifact. Visible `""` and `"null"` remain literal strings.
+Neither permitted raw content nor observations are anonymized.
+
+### Collection result and timing
+
+A global `CANCELLED` yields `CANCELLED`; another global error yields
+`FAILED`. Otherwise all Features succeeding yields `SUCCESS`, a mixture
+with at least one success yields `PARTIAL`, and all failures or skips yield
+`FAILED` with no global error. A failed or cancelled Collection can contain
+successful Features. Without a plan there are no Features or Artifacts, no
+Profile version, and the original global cause remains.
+
+The caller supplies the Collection ID and actual NipStack Core version, as
+well as the clock and limits. Validate these inputs before acquisition.
+Preserve `correlation_id` and use the credential-free Target descriptor.
+Collection time uses monotonic elapsed milliseconds across acquisition,
+close, local work, FeatureResult construction and preparation of assembly;
+it excludes the final CollectionResult defensive construction and
+serialization. UTC timestamps are nondecreasing. Feature timing begins
+just before local work and ends after the retention decision, before
+defensive copying. A skip samples UTC once for both timestamps.
+
 ## Qualification boundary
 
 Offline tests admit synthetic SSH/Native and HTTP/JMESPath Profiles and inject
@@ -104,7 +198,8 @@ at the transport boundary. The Fake treats an apparently successful Action
 without baseline evidence as a scenario defect, not a fabricated cleanup
 failure. Production composition still has no registered providers.
 
-80B owns Feature processing and result assembly, structured-data budgets and
-raw exposure. 80C owns complete Runtime, Collection metadata, synchronous
-events and G2. No real transport, remote logout, instantaneous interruption,
-or hard CPU, memory or time limit is demonstrated here.
+80C owns complete Runtime integration, automatic UUID4 and installed-version
+resolution, synchronous events, insecure-transport diagnostics and G2.
+Neither phase here exports a public `collect()`. There is no real transport,
+remote logout, instantaneous interruption or hard CPU, memory or time limit
+demonstrated by these tests.
