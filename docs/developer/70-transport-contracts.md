@@ -93,8 +93,9 @@ error after leaving the handler for the raw failure; `from None` alone only
 suppresses display of the retained context. Transport errors and notes carry no
 identifiers, request or response content, credentials or third-party message.
 Unexpected errors, tracebacks and reflection are not a public output surface.
-Workstream 80 owns public error/diagnostic translation, including fingerprint
-stage and the treatment of final close failures.
+The [80A acquisition phase](80-collection-acquisition.md) owns translation to
+structured public error values, including fingerprint stage and the treatment
+of final close failures.
 
 ## Timeout policy and source text
 
@@ -111,7 +112,7 @@ Required durations are positive finite seconds and source limits are positive
 integer bytes. Global configuration errors differ from `TimeoutPolicyError`,
 which identifies only the selected origin and timeout kind. There is no
 clamping, fallback past a rejected value, unlimited value or production default.
-80 will resolve Session options and *every* planned Action timeout (including
+80A resolves Session options and *every* planned Action timeout (including
 fingerprint) before open. 70A provides only the pure individual resolutions.
 
 `SessionOptions` carries the connection, setup/close and exceptional cleanup
@@ -169,7 +170,11 @@ does not interpret command text. `baseline="preserved"` is evidence that the
 baseline never became uncertain; `baseline="restored_by_exit"` requires all
 exit steps to complete successfully. `cleanup_safe=True` permits those steps
 once after a failed enter or main. If baseline is uncertain after main and any
-applicable exit, the Action fails without returning source. A normal exit
+applicable exit, the Action fails without returning source. If no operation
+failed, an unconfirmed baseline in the apparently successful scenario is an
+internal test defect, not `CLEANUP_ERROR`. If enter or main actually failed,
+the expected primary classification remains; a genuine failed exit retains
+its cleanup classification. A normal exit
 already attempted is never started again. SSH uses an explicit connect step;
 HTTP can connect on open or explicitly on its first request. Already connected
 Sessions do not simulate another connection. Every caller still runs explicit

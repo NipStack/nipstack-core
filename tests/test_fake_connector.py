@@ -398,12 +398,8 @@ def test_context_steps_follow_the_declared_operations_and_one_deadline(where: st
     session = _ready({"read": script})
     action = _cli(enter=enter, exit=exit_commands)
     if where == "uncertain":
-        with pytest.raises(TransportError) as failure:
+        with pytest.raises(RuntimeError, match="confirmed baseline"):
             session.execute(action, timeout=6)
-        assert (failure.value.code, failure.value.stage) == (
-            ErrorCode.CLEANUP_ERROR,
-            ErrorStage.CLEANUP,
-        )
         assert session.state is SessionState.TAINTED
     else:
         assert session.execute(action, timeout=6).source == "result"
@@ -415,6 +411,20 @@ def test_context_steps_follow_the_declared_operations_and_one_deadline(where: st
     if exit_commands:
         expected.append(("exit", 0, 5 - len(enter)))
     assert _effects(session) == expected
+
+
+def test_uncertain_baseline_without_cleanup_preserves_the_expected_primary() -> None:
+    session = _ready({"read": ActionScript(main=Step(failure=ErrorCode.COMMAND_ERROR))})
+    with pytest.raises(TransportError) as caught:
+        session.execute(_CLI, timeout=4)
+    failure = caught.value
+    assert (failure.code, failure.stage, failure.secondary_cleanup_failed) == (
+        ErrorCode.COMMAND_ERROR,
+        ErrorStage.ACTION,
+        False,
+    )
+    assert session.state is SessionState.TAINTED
+    assert _effects(session) == [("main", None, 4)]
 
 
 @pytest.mark.parametrize("primary_fails", [True, False])

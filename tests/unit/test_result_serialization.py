@@ -267,6 +267,7 @@ def test_all_collection_statuses_preserve_nulls_and_current_result_semantics(
     "status,code,stage",
     [
         (CollectionStatus.FAILED, ErrorCode.PROFILE_NOT_FOUND, ErrorStage.PROFILE),
+        (CollectionStatus.FAILED, ErrorCode.PROFILE_UNAVAILABLE, ErrorStage.PROFILE),
         (CollectionStatus.CANCELLED, ErrorCode.CANCELLED, ErrorStage.CANCELLATION),
     ],
 )
