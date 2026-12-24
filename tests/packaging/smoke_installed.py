@@ -11,6 +11,7 @@ from pathlib import Path
 from pkgutil import walk_packages
 from tempfile import TemporaryDirectory
 from types import ModuleType
+from uuid import UUID
 
 
 def assert_installed_location(module: ModuleType, environment: Path) -> None:
@@ -53,6 +54,7 @@ def smoke_installed(expected_version: str) -> None:
     from nipstack_core.execution._collector import execute_collection
     from nipstack_core.execution._composition import TransportComposition
     from nipstack_core.execution._feature_pipeline import prepare_feature
+    from nipstack_core.execution._runtime import Runtime
     from nipstack_core.parsers._registry import ParserRegistry
     from nipstack_core.parsers.jmespath._adapter import JMESPathParserEngine
     from nipstack_core.parsers.native._adapter import NativeParserEngine
@@ -99,6 +101,7 @@ def smoke_installed(expected_version: str) -> None:
     assert set(nipstack_core.__all__) == set(contracts.__all__)
     assert not hasattr(nipstack_core, "collect") and not hasattr(nipstack_core, "acquire")
     assert not hasattr(nipstack_core, "execute_collection")
+    assert not hasattr(nipstack_core, "Runtime")
     assert not hasattr(nipstack_core, "FakeConnector")
     for name in nipstack_core.__all__:
         assert getattr(nipstack_core, name) is getattr(contracts, name)
@@ -250,6 +253,8 @@ features:
             endpoint=HTTPEndpoint(host="api.example.invalid"), authentication=NoAuth()
         ),
     )
+    runtime = Runtime(composition=composition, limits=RuntimeLimits())
+    collection_ids = set()
     for candidate, target in zip((loaded, loaded_api), targets, strict=True):
         profile_id = candidate.definition.profile_id
         unavailable = registry.lookup(profile_id)
@@ -298,6 +303,19 @@ features:
             duration_ms=1.5,
             correlation_id="offline-smoke",
         )
+        actual = runtime.collect(request)
+        assert actual.status is CollectionStatus.FAILED and actual.error == report.stop_cause
+        assert actual.profile == collected.profile and actual.target == target.to_descriptor()
+        assert not actual.features and not actual.artifacts and not actual.diagnostics
+        assert actual.execution.nipstack_core_version == installed_version
+        assert actual.execution.correlation_id == request.correlation_id
+        assert actual.execution.started_at <= actual.execution.finished_at
+        assert actual.execution.duration_ms >= 0
+        identity = UUID(actual.execution.collection_id)
+        assert identity.version == 4 and str(identity) == actual.execution.collection_id
+        collection_ids.add(identity)
+        assert set(actual.to_dict()["target"]) == {"scheme", "host", "port"}
+    assert len(collection_ids) == 2
     prepared_native = prepare_feature(
         loaded,
         feature_id=feature.feature_id,

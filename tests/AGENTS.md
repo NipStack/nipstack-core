@@ -20,7 +20,7 @@ This file supplements repository-root `AGENTS.md` for tests and fixtures.
 ## Evidence levels, packaging, and reporting
 
 - **L1:** pure offline validation/parsing and golden tests.
-- **L2:** genuine `collect()` through a test FakeConnector/FakeSession, offline; proves the pipeline, **not a network connection**.
+- **L2:** genuine internal `runtime.collect(request)` through a test FakeConnector/FakeSession, offline; proves the pipeline, **not a network connection**. Check live event sequences against transport effects. Keep pure Runtime tests in the sdist and exclude only Fake-dependent suites.
 - **L3:** actual transport adapter exercised against a mock or controlled local test service; no real device without authorization.
 - **L4:** real SSH/HTTP lab execution **only after separate, explicit, scoped authorization**. Maintain independent SSH and HTTP evidence for G3; do not add live-device tests to ordinary PR CI.
 - Test source checkout and, when required by the incremental acceptance gate, **installed wheel and sdist** with bundled resources/entry point. Do not infer distribution correctness from import smoke tests. Check fakes are absent from both artifacts.

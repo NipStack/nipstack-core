@@ -30,6 +30,7 @@ exclude = [
     "/tests/test_fake_transport_integration.py",
     "/tests/test_acquisition.py",
     "/tests/test_feature_processing.py",
+    "/tests/test_runtime_integration.py",
 ]
 
 [tool.uv]

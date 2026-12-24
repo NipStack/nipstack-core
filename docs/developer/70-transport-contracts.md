@@ -215,11 +215,11 @@ Action, and a fingerprint Action also used by Features. They block I/O,
 secret inspection, re-preparation and Feature processing after admission
 and planning. The Fake does not know which Action is the fingerprint.
 
-The wheel and sdist ship no Fake. The sdist excludes `tests/fakes/` and only
-its two directly dependent test modules. Independent installed-package
-smokes, not the checkout's Fake tests, preserve the proof that an empty
-composition cannot plan SSH or HTTP. The Fake qualifies simulated contract
-behavior only: 80 still owns Collector sequencing, cancellation, full-plan
-preflight, fingerprint matching, retention and public results. 90/100 must
+The wheel and sdist ship no Fake. The sdist excludes `tests/fakes/` and
+its directly dependent test modules. Independent installed-package smokes
+verify the [internal Runtime](80-collection-acquisition.md) with an empty
+provider composition: neither SSH nor HTTP can be planned. The checkout's
+G2 tests use the Fake to qualify simulated sequencing, cancellation, full-plan
+preflight, fingerprint matching, retention, observation and results. 90/100 must
 verify real protocols, vendor compatibility, trust and authentication,
 deadlines, bounded reads and memory use.

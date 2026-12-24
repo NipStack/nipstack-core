@@ -35,7 +35,7 @@ class ExecutionEvent:
     an otherwise valid ID. Intended display omits IDs and timing metadata.
     A supplied status is FeatureStatus on FEATURE_FINISHED, CollectionStatus on
     COLLECTION_FINISHED, and forbidden otherwise. Optional metadata may be
-    absent; construction does not prove the future runtime's lifecycle.
+    absent; construction does not prove an event's place in the lifecycle.
 
     Raises:
         NipStackCoreUsageError: Types, text, timestamp, status or duration are invalid.
@@ -91,11 +91,12 @@ class ExecutionEvent:
 class ExecutionControl(Protocol):
     """Structural synchronous control interface; no callbacks are invoked by contracts.
 
-    There is no runtime shape check. Workstream 80 will own invocation at safe
-    points: should_cancel failure stops further acquisition with
-    EXECUTION_CONTROL_ERROR; on_event failure produces nonfatal
-    EVENT_CALLBACK_FAILED and disables later callbacks. Cooperative cancellation
-    cannot guarantee immediate interruption of blocking transport I/O.
+    There is no shape check at construction. The internal Runtime invokes
+    these methods at safe points: ordinary should_cancel failure stops further
+    acquisition with EXECUTION_CONTROL_ERROR; ordinary on_event failure
+    produces nonfatal EVENT_CALLBACK_FAILED and disables later callbacks for
+    that Collection. Cancellation cannot immediately interrupt arbitrary
+    blocking transport I/O.
     """
 
     def should_cancel(self) -> bool:

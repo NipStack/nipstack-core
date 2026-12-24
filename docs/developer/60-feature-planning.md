@@ -80,13 +80,13 @@ The installed smoke uses the normal builder with the empty capability
 snapshot and confirms that both SSH and HTTP Profiles remain `UNAVAILABLE`.
 Planning neither runs Actions nor proves transport or device readiness.
 
-## Future consumption
+## Internal Runtime consumption
 
-The future Collector will traverse `action_ids` once and use
+The acquisition engine traverses `action_ids` once and uses
 `fingerprint_action_id` as a role, not a second acquisition instruction.
-It must evaluate the first acquisition as the fingerprint when declared,
-before proceeding, and reuse its artifact for any Feature that lists the
-same input ID. Workstream 80 owns matching, acquisition attempt limits,
-processing, and public operational error translation (including
-`SELECTION_INVALID` at `PLANNING`). The runtime must keep the Registry and
-its corresponding capability registrations in the same composition.
+It evaluates the first acquisition as the fingerprint when declared,
+before proceeding and reuses its artifact for any Feature that lists the
+same input ID. [Workstream 80](80-collection-acquisition.md) owns matching,
+acquisition attempt limits, processing, and public operational error translation (including
+`SELECTION_INVALID` at `PLANNING`). The Runtime keeps the Registry and its
+corresponding capability registrations in the same composition.
