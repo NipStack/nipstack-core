@@ -111,6 +111,10 @@ def raise_after_cleanup(primary: BaseException, cleanup: Callable[[], None], /) 
     if not isinstance(primary, Exception):
         primary.add_note("Transport cleanup also failed.")
         raise primary
+    if isinstance(primary, MemoryError):
+        raise primary
+    if isinstance(secondary, MemoryError):
+        raise secondary
     if isinstance(secondary, TransportError) and secondary.code is not ErrorCode.CLEANUP_ERROR:
         invalid = RuntimeError("Transport cleanup must report a cleanup failure.")
         invalid.__cause__ = secondary

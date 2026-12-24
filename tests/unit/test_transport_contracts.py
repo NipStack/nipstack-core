@@ -311,6 +311,30 @@ def test_process_control_signals_are_not_relabelled_or_grouped(
     assert guard.state is SessionState.TAINTED
 
 
+@pytest.mark.parametrize(
+    ("primary", "secondary", "winner"),
+    [
+        (MemoryError, ValueError, MemoryError),
+        (ValueError, MemoryError, MemoryError),
+        (MemoryError, MemoryError, MemoryError),
+        (KeyboardInterrupt, MemoryError, KeyboardInterrupt),
+        (MemoryError, SystemExit, SystemExit),
+    ],
+)
+def test_memory_error_cleanup_precedence(primary, secondary, winner) -> None:
+    first, second = primary(), secondary()
+    calls = []
+
+    def close() -> None:
+        calls.append("close")
+        raise second
+
+    with pytest.raises(winner) as caught:
+        raise_after_cleanup(first, close)
+    assert caught.value is (first if primary is winner else second)
+    assert calls == ["close"]
+
+
 def test_normalized_decoding_error_does_not_retain_caught_exception() -> None:
     def adapter_probe() -> None:
         try:

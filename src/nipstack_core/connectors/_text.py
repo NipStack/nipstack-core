@@ -20,7 +20,7 @@ def action_decode_error(action_type: Literal["cli", "http"], /) -> TransportErro
 
 @dataclass(frozen=True, slots=True, init=False)
 class AcquiredText:
-    """Successful, complete Unicode source within the transport byte limit."""
+    """An accepted backend source string within the Unicode/UTF-8 limit."""
 
     source: str = field(repr=False)
 
