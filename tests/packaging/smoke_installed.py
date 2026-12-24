@@ -25,6 +25,11 @@ def assert_installed_location(module: ModuleType, environment: Path) -> None:
 def smoke_installed(expected_version: str) -> None:
     assert sys.flags.isolated, "Run the installed-package smoke with python -I"
 
+    def prohibit_network(event: str, args: tuple[object, ...]) -> None:
+        if event in {"socket.connect", "socket.getaddrinfo"}:
+            raise AssertionError("Installed smoke must not resolve or contact a network target.")
+
+    sys.addaudithook(prohibit_network)
     import nipstack_core
     from nipstack_core import (
         CollectionRequest,
@@ -49,7 +54,8 @@ def smoke_installed(expected_version: str) -> None:
         UsernamePasswordAuth,
         contracts,
     )
-    from nipstack_core.connectors._timeouts import TransportLimits
+    from nipstack_core.connectors._timeouts import ConnectorTimeoutDefaults, TransportLimits
+    from nipstack_core.connectors.ssh._connector import SSHConnector
     from nipstack_core.execution._acquisition import CollectionClock, RuntimeLimits, acquire
     from nipstack_core.execution._collector import execute_collection
     from nipstack_core.execution._composition import TransportComposition
@@ -79,6 +85,8 @@ def smoke_installed(expected_version: str) -> None:
     for dependency, pin in {
         "jmespath": "1.1.0",
         "jsonschema": "4.26.0",
+        "netmiko": "4.8.0",
+        "paramiko": "5.1.0",
         "referencing": "0.37.0",
         "rfc8785": "0.1.4",
     }.items():
@@ -87,7 +95,7 @@ def smoke_installed(expected_version: str) -> None:
         assert f"{dependency}=={pin}" in runtime_requirements
     assert_installed_location(import_module("rpds"), environment)
     assert not any(
-        requirement.startswith(("types-jmespath", "types-jsonschema"))
+        requirement.startswith(("types-jmespath", "types-jsonschema", "types-paramiko"))
         for requirement in runtime_requirements
     )
     for info in walk_packages(nipstack_core.__path__, "nipstack_core."):
@@ -103,6 +111,9 @@ def smoke_installed(expected_version: str) -> None:
     assert not hasattr(nipstack_core, "execute_collection")
     assert not hasattr(nipstack_core, "Runtime")
     assert not hasattr(nipstack_core, "FakeConnector")
+    assert not hasattr(nipstack_core, "SSHConnector")
+    ssh = SSHConnector(timeouts=ConnectorTimeoutDefaults(connect_timeout=10, operation_timeout=30))
+    assert tuple(ssh.provider.drivers) == ("cisco_nxos",) and ssh.provider.default_driver is None
     for name in nipstack_core.__all__:
         assert getattr(nipstack_core, name) is getattr(contracts, name)
 

@@ -36,7 +36,7 @@ class Session(Protocol):
         ...
 
     def execute(self, action: ActionDefinition, /, *, timeout: float) -> AcquiredText:
-        """Acquire one Action under one normal deadline, including any CLI context."""
+        """Acquire one Action under one logical deadline, including any CLI context."""
         ...
 
     def close(self) -> None:

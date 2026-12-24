@@ -72,10 +72,14 @@ consumes no budget. Cumulative rejection stops acquisition; it discards the
 triggering Artifact without discarding earlier accepted ones.
 
 Each accepted `RawArtifact` has its Action ID as Artifact ID, its declared
-kind, and `text/plain` for the retained representation. Content is the
-complete unmasked string for either transport, including empty text,
-whitespace, Unicode and the four characters `null`. No JSON decoding or
-truncation occurs. Its UTC completion timestamp is nondecreasing within the
+kind, and `text/plain` for the retained representation. Content is the final, unmasked string accepted at the Core transport boundary,
+including empty text, whitespace, Unicode and the four characters `null`.
+There is no additional JSON decoding or truncation. For
+[SSH](90-ssh-connector.md), the upstream Netmiko representation does not
+preserve all wire bytes: native processing can normalize CLI framing and drop
+undecodable or fragmented non-ASCII input. An SSH response rejected by the
+adapter's logical deadline or size check never becomes an Artifact. Its UTC
+completion timestamp is nondecreasing within the
 Collection despite wall-clock rollback. Duration uses monotonic elapsed time
 across `execute()`, including context operations; regression of sampled
 monotonic time is an internal defect. A caller can supply and reuse one
@@ -86,7 +90,9 @@ per-Collection clock across phases.
 Poll `should_cancel()` after successful preflight immediately before open,
 and before each Action (first after successful setup). There is no polling
 during blocking transport work, after a fatal stop or final Action, or during
-close. Only exact `True` and `False` are accepted. Cancellation and ordinary
+close. A logical SSH deadline cannot interrupt a native call, and source
+acceptance and raw retention limits do not bound that call's buffered memory.
+Only exact `True` and `False` are accepted. Cancellation and ordinary
 `should_cancel()` failure stop further acquisitions without blocking otherwise
 eligible inputs. Direct acquisition without an observer does not dispatch
 events.
@@ -94,7 +100,9 @@ events.
 An expected isolated Action failure in `READY` is local; `TAINTED` stops
 acquisition with the primary cause. Secondary partial-open/context cleanup
 failure is a separate `CLEANUP_FAILED` diagnostic. Expected final close
-failure is diagnostic only. An unexpected final close failure also creates
+failure is diagnostic only. `SESSION_CLOSED` marks the consumed local attempt,
+not confirmed remote logout. Failures hidden by native SSH disconnect cannot
+produce diagnostics. An unexpected final close failure also creates
 a cleanup diagnostic (with `cause_code=INTERNAL_ERROR`), preserves any first
 global cause and conservatively blocks processing. Unexpected ordinary
 defects are translated to `INTERNAL_ERROR / INTERNAL / UNKNOWN` at the

@@ -1,1 +1,1 @@
-"""Connectors Ssh package boundary (implementation pending)."""
+"""Internal SSH transport; not registered by default."""

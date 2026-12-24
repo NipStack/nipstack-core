@@ -84,9 +84,11 @@ the primary classification with `secondary_cleanup_failed=True`. The flag
 does not apply to a Target preflight failure, a sole cleanup failure or a
 separate later close. A lone unexpected defect propagates; if cleanup also
 fails and either ordinary failure is unexpected, an internal `ExceptionGroup`
-retains both in order. `KeyboardInterrupt` and `SystemExit` remain signals:
-a primary signal wins over ordinary cleanup failure with a fixed note, and
-a signal during cleanup propagates as such.
+retains both in order. A control signal such as `KeyboardInterrupt` or
+`SystemExit` takes precedence; if both operations raise control signals,
+the cleanup signal wins. Otherwise a primary `MemoryError` wins over a
+cleanup `MemoryError` or ordinary failure, and a cleanup `MemoryError` wins
+over an ordinary primary failure. This applies to exceptions reaching Core.
 
 Only recognized adapter exceptions are normalized. Raise the fixed transport
 error after leaving the handler for the raw failure; `from None` alone only
@@ -117,11 +119,14 @@ fingerprint) before open. 70A provides only the pure individual resolutions.
 
 `SessionOptions` carries the connection, setup/close and exceptional cleanup
 timeouts and the source limit. `execute()` receives the normal timeout for
-that Action. One normal deadline covers enter, main and normal exit; each
-step uses the time remaining. An allowed exceptional cleanup gets a separate,
+that Action. One normal logical deadline covers enter, main and normal exit;
+each step uses the time remaining. An allowed exceptional cleanup gets a separate,
 finite window for partial open or safe context exit, never a second attempt
 at an exit that already started. It cannot turn an expired Action into a
 success. Final close has its own budget and does not replay context exit.
+See the [SSH adapter guide](90-ssh-connector.md#timeouts-and-source-acceptance)
+for the distinction between library phase timeouts, logical expiry checks and
+an interruptible deadline.
 
 For HTTP connection deferred to an Action, use `http_action_connect_budget()`
 to pick the lesser of the connection timeout and remaining Action duration.
@@ -130,20 +135,22 @@ otherwise expiration of the shorter connection bound is
 `CONNECTION_TIMEOUT / ACTION`. Connection does not restart the Action clock.
 
 [`AcquiredText`](../../src/nipstack_core/connectors/_text.py) stores only the
-original complete source string, hidden from `repr`. Empty text and the four
-characters `null` are successes. No stripping, normalization, JSON decoding,
-replacement or truncation takes place. Check Unicode scalar validity before
+final string returned by the backend, hidden from `repr`. Empty text and the four
+characters `null` are successes. Core adds no stripping, normalization, JSON
+decoding, replacement or truncation. Check Unicode scalar validity before
 rejecting UTF-8 size excess (`RESOURCE_LIMIT_EXCEEDED / ACTION`). Counting
 requires no full encoded copy. Wrong source type is an invariant failure.
 Transport decoding errors or invalid Unicode use `COMMAND_ERROR / ACTION`
 for CLI or `API_ERROR / ACTION` for HTTP, not parser errors.
 
-This size limit applies to the finished string. Real adapters (90/100) still
-own byte decoding, bounded reading/decompression, authentication/trust,
-deadline enforcement, evidence of baseline and applicable cleanup. A finite
-option value or a test probe does not prove wall-clock, CPU, memory, security
-or vendor guarantees. 80 owns RawArtifacts, retention and Collection budgets,
-fingerprint evaluation and orchestration.
+This size limit applies to the finished string. SSH accepts Netmiko's native
+CLI framing and normalization, which may also discard undecodable bytes or
+fragmented valid non-ASCII characters. It checks accepted size after reception,
+not bytes buffered by Netmiko. This SSH exception does not change HTTP decoding
+or reading requirements. Neither a finite option nor a probe proves hard
+wall-clock, memory or device guarantees. Adapters own authentication/trust,
+baseline evidence and cleanup; 80 owns RawArtifacts, retention and Collection
+budgets, fingerprint evaluation and orchestration.
 
 ## Checkout-only simulated transport (70B)
 
