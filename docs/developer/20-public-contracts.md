@@ -261,7 +261,8 @@ UTC). Finish cannot precede start. `duration_ms` accepts finite nonnegative
 integers/floats representable as a float, converts to float and rejects bool,
 NaN, infinities and oversized integers. A supplied monotonic duration is not
 recomputed or compared with wall-clock elapsed time. IDs, clocks and the
-`nipstack_core_version` value must be supplied, not generated or read at runtime.
+`nipstack_core_version` value are supplied by the producer, not generated or
+read by the contract constructors.
 
 ### JSON snapshots and observation shape
 
@@ -484,12 +485,10 @@ or an event dispatcher. It does not schedule tasks, create queues/threads,
 poll cancellation or emit events. Runtime checking of attribute presence would
 not establish callability, signatures, return types or safe behavior.
 
-Workstream 80 must implement the already-defined failure semantics: an exception
-from `should_cancel()` stops further acquisition with `EXECUTION_CONTROL_ERROR`;
-an `on_event()` exception produces nonfatal `EVENT_CALLBACK_FAILED` and disables
-later callbacks. These are **not implemented or verified runtime behaviors in
-20D**. Cooperative cancellation cannot immediately interrupt arbitrary blocking
-SSH/HTTP calls; future finite Connector timeouts remain necessary.
+The [internal Runtime](80-collection-acquisition.md#synchronous-observation-80c)
+implements polling and callback isolation. Cooperative cancellation cannot
+immediately interrupt arbitrary blocking SSH/HTTP calls; finite Connector
+timeouts remain necessary.
 
 ### Metadata-only observations
 
@@ -524,7 +523,8 @@ terminal events. When supplied, `status` must be:
 
 An `ACTION_FINISHED` may carry duration and an existing ErrorCode, not an invented
 Action-status taxonomy. No full required-field transition matrix, lifecycle
-proof or code/status compatibility matrix is imposed ahead of runtime work.
+proof or code/status compatibility matrix is imposed by the constructor.
+The internal Runtime's emission policy is documented in the guide linked above.
 Opaque collection/correlation/Profile/Action IDs follow 20C text validation;
 Feature IDs follow the 20A grammar when present. Primary IDs have no context-only
 128-character limit.
@@ -716,8 +716,7 @@ descriptor projection; 20C supplies immutable provenance/results/errors; 20D
 composes requests, control/event data and explicit JSON result conversion.
 Unit, type and installed-wheel tests exercise these contracts offline.
 
-No collection engine, Profile loading, Connector/Session, runtime event
-production, callback execution, cancellation, raw filtering, automatic retry,
-JCS calculation, Schema validation, persistence or exporter is supplied. The
-public `collect(request) -> CollectionResult` remains a future API, not an
-implemented placeholder.
+The contract layer does not implement execution, Profile loading, transport,
+event dispatch, raw filtering, Schema validation or exporters. The
+[internal Runtime](80-collection-acquisition.md) uses these value contracts
+without adding a public `collect(request) -> CollectionResult` placeholder.

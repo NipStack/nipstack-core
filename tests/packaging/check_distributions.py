@@ -15,6 +15,7 @@ _FAKE_TESTS = frozenset(
         "tests/test_fake_connector.py",
         "tests/test_fake_transport_integration.py",
         "tests/test_feature_processing.py",
+        "tests/test_runtime_integration.py",
     }
 )
 

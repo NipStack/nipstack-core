@@ -5,6 +5,7 @@ from dataclasses import replace
 
 from nipstack_core.contracts.artifacts import RawArtifact, RawArtifactPolicy
 from nipstack_core.contracts.errors import NipStackCoreUsageError
+from nipstack_core.contracts.events import EventKind
 from nipstack_core.contracts.identities import ExecutionMetadata, _validate_text
 from nipstack_core.contracts.json_data import JSONDocument
 from nipstack_core.contracts.operational_errors import (
@@ -34,6 +35,7 @@ from ._acquisition import (
 from ._composition import TransportComposition
 from ._feature_pipeline import PreparedFeature
 from ._feature_size import measure_feature_data
+from ._observation import CollectionObserver, ObservationFault
 
 
 def execute_collection(
@@ -45,6 +47,7 @@ def execute_collection(
     clock: CollectionClock,
     collection_id: str,
     nipstack_core_version: str,
+    observer: CollectionObserver | None = None,
 ) -> CollectionResult:
     """Acquire once, process eligible inputs after close, and return a projected result."""
     if not isinstance(request, CollectionRequest):
@@ -58,18 +61,32 @@ def execute_collection(
     _validate_text(collection_id, "collection_id")
     _validate_text(nipstack_core_version, "nipstack_core_version")
 
-    started = clock.now()
-    start_ns = clock.ticks()
-    report = acquire(request, composition=composition, limits=limits, clock=clock)
+    now = clock.now if observer is None else observer.now
+    ticks = clock.ticks if observer is None else observer.ticks
+    started = now()
+    start_ns = ticks()
+    if observer is None:
+        report = acquire(request, composition=composition, limits=limits, clock=clock)
+    else:
+        try:
+            observer.emit(EventKind.COLLECTION_STARTED, timestamp=started)
+        except ObservationFault:
+            # Acquisition preserves the failed start as a no-plan report.
+            assert observer.failed
+        report = acquire(
+            request, composition=composition, limits=limits, clock=clock, observer=observer
+        )
     handoff_defect = _check_handoff(report, request.profile_id)
-    features = _process_features(report, limits, clock, blocked=handoff_defect)
+    features = _process_features(report, limits, clock, blocked=handoff_defect, observer=observer)
     artifacts = _project_artifacts(report, request.raw_artifact_policy)
     target = request.target.to_descriptor()
-    error = _internal_error() if handoff_defect else report.stop_cause
+    error = report.stop_cause
+    if error is None and (handoff_defect or (observer is not None and observer.failed)):
+        error = _internal_error()
     status = _collection_status(features, error)
-    finished = clock.now()
-    duration = (clock.ticks() - start_ns) / 1_000_000
-    return CollectionResult(
+    finished = now()
+    duration = (ticks() - start_ns) / 1_000_000
+    result = CollectionResult(
         status=status,
         profile=report.profile_identity,
         target=target,
@@ -84,8 +101,24 @@ def execute_collection(
         features=features,
         artifacts=artifacts,
         error=error,
-        diagnostics=report.diagnostics,
+        diagnostics=report.diagnostics if observer is None else observer.diagnostics,
     )
+    if observer is None or not observer.active:
+        return result
+    try:
+        observer.emit(
+            EventKind.COLLECTION_FINISHED,
+            timestamp=result.execution.finished_at,
+            status=result.status,
+            error_code=None if result.error is None else result.error.code,
+            duration_ms=result.execution.duration_ms,
+        )
+    except ObservationFault:
+        if result.error is None:
+            return replace(result, status=CollectionStatus.FAILED, error=_internal_error())
+    if len(result.diagnostics) != len(observer.diagnostics):
+        return replace(result, diagnostics=observer.diagnostics)
+    return result
 
 
 def _check_handoff(report: AcquisitionReport, profile_id: str) -> bool:
@@ -150,7 +183,12 @@ def _check_handoff(report: AcquisitionReport, profile_id: str) -> bool:
 
 
 def _process_features(
-    report: AcquisitionReport, limits: RuntimeLimits, clock: CollectionClock, *, blocked: bool
+    report: AcquisitionReport,
+    limits: RuntimeLimits,
+    clock: CollectionClock,
+    *,
+    blocked: bool,
+    observer: CollectionObserver | None,
 ) -> dict[str, FeatureResult]:
     plan = report.plan
     results: dict[str, FeatureResult] = {}
@@ -159,6 +197,7 @@ def _process_features(
 
     remaining = limits.max_collection_feature_data_bytes
     planned_ids = set(plan.action_ids)
+    now = clock.now if observer is None else observer.now
     for feature_id, action_ids in plan.feature_inputs.items():
         feature = plan.profile.features.get(feature_id)
         if (
@@ -183,9 +222,17 @@ def _process_features(
                 failed = (action_id, outcome)
 
         refs = tuple(artifact.artifact_id for artifact in inputs.values())
-        skip = _skip_reason(report, failed, missing, blocked=blocked)
+        skip = _skip_reason(
+            report, failed, missing, blocked=blocked or (observer is not None and observer.failed)
+        )
+        if skip is None and observer is not None:
+            try:
+                observer.emit(EventKind.FEATURE_STARTED, feature_id=feature_id)
+            except ObservationFault:
+                skip = _internal_error()
+        duration = None
         if skip is not None:
-            stamp = clock.now()
+            stamp = now()
             results[feature_id] = FeatureResult(
                 feature_id=feature_id,
                 status=FeatureStatus.SKIPPED,
@@ -196,10 +243,24 @@ def _process_features(
                 source_artifact_refs=refs,
             )
         else:
-            results[feature_id], used = _process_feature(
-                feature, inputs, refs, clock, limits.max_feature_data_bytes, remaining
+            results[feature_id], used, duration = _process_feature(
+                feature, inputs, refs, clock, limits.max_feature_data_bytes, remaining, observer
             )
             remaining -= used
+        if observer is not None:
+            result = results[feature_id]
+            try:
+                observer.emit(
+                    EventKind.FEATURE_FINISHED,
+                    timestamp=result.finished_at,
+                    feature_id=feature_id,
+                    status=result.status,
+                    error_code=None if result.error is None else result.error.code,
+                    duration_ms=duration,
+                )
+            except ObservationFault:
+                # Keep this established outcome; the next iteration sees the barrier.
+                assert observer.failed
     return results
 
 
@@ -233,9 +294,12 @@ def _process_feature(
     clock: CollectionClock,
     individual_limit: int,
     remaining: int,
-) -> tuple[FeatureResult, int]:
+    observer: CollectionObserver | None,
+) -> tuple[FeatureResult, int, float | None]:
     identity = feature.schema_identity
-    started = clock.now()
+    now = clock.now if observer is None else observer.now
+    started = now()
+    start_ns = observer.ticks() if observer is not None and observer.active else None
     data, error = _validated_data(feature, inputs)
     size = 0
     if error is None and data is None:
@@ -252,7 +316,12 @@ def _process_feature(
                 error = _error(ErrorCode.RESOURCE_LIMIT_EXCEEDED, ErrorStage.VALIDATION)
             else:
                 size = measured
-    finished = clock.now()
+    finished = now()
+    duration = (
+        (observer.ticks() - start_ns) / 1_000_000
+        if start_ns is not None and observer is not None
+        else None
+    )
     if error is None:
         try:
             return (
@@ -266,6 +335,7 @@ def _process_feature(
                     source_artifact_refs=refs,
                 ),
                 size,
+                duration,
             )
         except MemoryError:
             raise
@@ -283,6 +353,7 @@ def _process_feature(
             source_artifact_refs=refs,
         ),
         0,
+        duration,
     )
 
 

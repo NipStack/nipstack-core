@@ -1,4 +1,19 @@
-# Internal Collection acquisition and processing (80A–80B)
+# Internal Collection Runtime, acquisition and processing (80A–80C)
+
+The private [`Runtime`](../../src/nipstack_core/execution/_runtime.py) is the
+entry point for G2. Construct it with one `TransportComposition` and one
+`RuntimeLimits`, then call `runtime.collect(request)`. The immutable envelope
+retains those exact objects and the installed `nipstack-core` version, resolved
+once at construction. Missing or invalid metadata fails explicitly; there is
+no invented version. A change to sources or Connector capabilities requires a
+new composition and Runtime. The future Catalog can use `composition.profiles`;
+there is no second Registry or readmission on collection.
+
+Every valid call creates a UUID4, one clock, one diagnostics sequence, and fresh
+observation and execution state, with one applicable Session. Neither consumed
+budgets nor callback failures carry over, even if successive calls reuse the
+same consumer control. The configuration envelope makes no promise about
+thread safety or reentrancy of injected components.
 
 [`acquire()`](../../src/nipstack_core/execution/_acquisition.py) is the
 internal acquisition phase for one `CollectionRequest` and one explicit
@@ -72,8 +87,9 @@ Poll `should_cancel()` after successful preflight immediately before open,
 and before each Action (first after successful setup). There is no polling
 during blocking transport work, after a fatal stop or final Action, or during
 close. Only exact `True` and `False` are accepted. Cancellation and ordinary
-callback failure stop further acquisitions without blocking otherwise eligible
-inputs. No events are dispatched.
+`should_cancel()` failure stop further acquisitions without blocking otherwise
+eligible inputs. Direct acquisition without an observer does not dispatch
+events.
 
 An expected isolated Action failure in `READY` is local; `TAINTED` stops
 acquisition with the primary cause. Secondary partial-open/context cleanup
@@ -180,15 +196,103 @@ with at least one success yields `PARTIAL`, and all failures or skips yield
 successful Features. Without a plan there are no Features or Artifacts, no
 Profile version, and the original global cause remains.
 
-The caller supplies the Collection ID and actual NipStack Core version, as
-well as the clock and limits. Validate these inputs before acquisition.
-Preserve `correlation_id` and use the credential-free Target descriptor.
-Collection time uses monotonic elapsed milliseconds across acquisition,
-close, local work, FeatureResult construction and preparation of assembly;
-it excludes the final CollectionResult defensive construction and
-serialization. UTC timestamps are nondecreasing. Feature timing begins
-just before local work and ends after the retention decision, before
-defensive copying. A skip samples UTC once for both timestamps.
+The Runtime supplies the Collection ID, installed version, clock and limits
+to the existing Collector. Direct internal callers supply these explicitly.
+The result retains the exact request `correlation_id` in `ExecutionMetadata`
+and uses the credential-free Target descriptor.
+
+## Synchronous observation (80C)
+
+See [public contracts](20-public-contracts.md#metadata-only-observations) for
+the value shape. An active dispatcher emits only at the following points,
+never by replaying a report. Every event has the same Collection UUID and
+a UTC timestamp. Events always omit `correlation_id`. `profile_id` is absent
+until a plan exists and then is the exact admitted ID. `action_id` and
+`feature_id` are the exact planned IDs only on their respective rows below.
+All other inapplicable fields are `None`.
+
+| Event | Boundary and cardinality | Additional metadata |
+| --- | --- | --- |
+| `COLLECTION_STARTED` | Once, before acquisition after validation | Exact result start UTC |
+| `PLAN_READY` | At most once, after plan and initial fingerprint state, before Target and timeouts | Does not imply preflight accepted |
+| `SESSION_OPENED` | At most once, after ownership transfer and `OPEN` check, before setup in the close-protected region | Does not imply remote connection or authentication |
+| `ACTION_STARTED` | After the existing checkpoint, once per reached Action | Action ID |
+| `ACTION_FINISHED` | Once per invoked Action with an established outcome, before fingerprint evaluation | Action ID, outcome code if failed, `execute()` duration if reliable |
+| `FINGERPRINT_FINISHED` | At most once, after the actual fingerprint decision or failed fingerprint Action | Fingerprint Action ID, actual failure code or `FINGERPRINT_MISMATCH` if applicable |
+| `SESSION_CLOSED` | At most once, after the owned close attempt and classification | `CLEANUP_ERROR`, `INTERNAL_ERROR` or no code; not a guarantee of logout |
+| `FEATURE_STARTED` | Once per eligible Feature, before local work | Feature ID |
+| `FEATURE_FINISHED` | Once per constructed FeatureResult, after any budget debit | Feature ID, exact finish UTC and status, local code if any, duration if attempted and reliable |
+| `COLLECTION_FINISHED` | Once per valid assembled CollectionResult if still observing | Exact execution finish UTC and duration, Collection status and global code only |
+
+Starting means entry to the invocation point, not proof of invocation. Skips
+emit only Feature finish, and an uninvoked fingerprint emits no fingerprint
+event. A fingerprint mismatch follows an error-free Action finish. Connector
+cleanup of a failed partial open does not emit Session events. Interrupted
+paths never synthesize missing pairs or a terminal event.
+
+The composer must vet technical IDs in trusted Profile definitions. Admission
+ensures consistency but cannot detect a secret disguised as a valid ID.
+Dependency errors retain the bounded B1 Action context. Observation does not
+copy arbitrary request IDs, raw or parsed content, commands, paths, headers,
+URLs, credentials, exception details or correlation IDs. No telemetry or logging
+configuration is added.
+
+### Consumer and internal failures
+
+The adapter resolves and invokes `on_event` synchronously at dispatch. Missing,
+non-callable or ordinarily failing callbacks add exactly one
+`EVENT_CALLBACK_FAILED / INTERNAL` diagnostic with empty context and disable
+later dispatch for that Collection only. Return values are ignored. Slow
+callbacks delay the caller; they do not generate new cancellation polls.
+`should_cancel()` remains independent and is observed only at its existing
+checkpoints.
+
+Internal event faults stop remaining acquisition/processing safely and disable
+observation. If a reliable result remains possible, record
+`INTERNAL_ERROR / INTERNAL / UNKNOWN` only when there is no earlier global
+cause. Keep established outcomes, provenance and diagnostics and skip
+remaining Features according to the existing dependency and barrier rules.
+Do not manufacture an outcome at a start boundary before invocation. Timing,
+identity or provenance defects that make a reliable result impossible
+propagate with sanitized information. `KeyboardInterrupt`, `SystemExit` and
+`MemoryError` propagate with applicable cleanup and existing precedence; no
+new events are emitted while unwinding a signal.
+
+Diagnostics are returned in production order, not sorted. For example, a
+pre-open callback fault precedes a later transport warning, and a cleanup
+diagnostic precedes a fault in the Session close callback. The Collector
+constructs a valid result before the terminal event. If the terminal consumer
+callback fails ordinarily, only the defensive result envelope is recopied
+with its new diagnostic, without repeating work or emission. An internal
+terminal-event defect instead applies the global internal-error rule if no
+earlier cause exists.
+
+### Clock boundaries
+
+Use a single Collection clock: UTC never decreases, and monotonic rollback
+is an error, not a zero duration. Collection duration includes acquisition,
+close, local work, FeatureResult construction, preparation of result assembly,
+and all callbacks before finish. It excludes the final CollectionResult
+construction, the terminal callback, exceptional diagnostic recopy and
+serialization. Action duration measures only `execute()` (including
+its internal cleanup) and not raw counting, fingerprinting or callbacks.
+The Artifact UTC records acquisition completion; the Action finish event
+records the retention decision. The Feature interval follows the start
+callback and runs to the retention decision before defensive copying; Feature
+finish reuses the result UTC. A skip samples UTC once and has no duration.
+No observation-only samples are taken without active dispatch.
+
+### Insecure transport warning
+
+After preflight and a negative pre-open cancellation checkpoint, record
+one `INSECURE_TRANSPORT / CONNECTION` diagnostic with empty context immediately
+before attempting open for SSH with host-key verification disabled, HTTPS with
+TLS verification disabled, or permitted plaintext HTTP with `NoAuth` even
+though its TLS options are neutral. No warning is emitted if open is never
+reached; once recorded it survives ordinary open or later failure. It is
+independent of callbacks and status. The warning describes configuration,
+not connection, authentication or successful trust verification. It never
+permits authenticated plaintext or reads trust material.
 
 ## Qualification boundary
 
@@ -198,8 +302,28 @@ at the transport boundary. The Fake treats an apparently successful Action
 without baseline evidence as a scenario defect, not a fabricated cleanup
 failure. Production composition still has no registered providers.
 
-80C owns complete Runtime integration, automatic UUID4 and installed-version
-resolution, synchronous events, insecure-transport diagnostics and G2.
-Neither phase here exports a public `collect()`. There is no real transport,
-remote logout, instantaneous interruption or hard CPU, memory or time limit
-demonstrated by these tests.
+The [G2 checkout tests](../../tests/test_runtime_integration.py) exercise
+`runtime.collect()` with actual admission, planning, both parser families and
+Schema validation. They use independent result/event oracles and inspect the
+transport journal at delivery. The Fake-dependent suites are excluded from
+the sdist; [pure Runtime tests](../../tests/unit/test_runtime.py) remain.
+[Installed smokes](../../tests/packaging/smoke_installed.py) run on isolated
+direct and sdist-rebuilt wheels and verify that the real Runtime returns
+`PROFILE_UNAVAILABLE` for both families without production providers.
+
+For empirical comparisons outside CI, run synthetic SSH/Native and
+HTTP/JMESPath workloads with shared inputs at small, usual and near-budget
+sizes, including success and rejection. Compare no control, a minimal
+callback and a deterministic CPU callback without sleeps. Measure cold
+composition and Runtime construction, repeated collection on that snapshot,
+and serialization separately. Warm up and record individual
+`perf_counter_ns` / `process_time_ns` samples, medians and IQRs. In separate
+runs report `tracemalloc` peaks (Python allocations only) and peak RSS
+(whole process). Record environment, dependency versions, sizes, limits,
+event counts, and repetitions; validate outputs outside timed intervals.
+There is no CI timing threshold or CPU, memory or time guarantee.
+
+No `Runtime` or `collect()` is publicly exported. Offline G2 is not G3, a
+claim of network compatibility, instantaneous interruption, remote logout,
+or V1 release authorization. Final qualification requires independent review
+and passing CI for the delivered main commit.

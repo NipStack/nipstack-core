@@ -65,6 +65,7 @@ from nipstack_core.execution._collector import execute_collection
 from nipstack_core.execution._composition import TransportComposition
 from nipstack_core.execution._feature_pipeline import PreparedFeature
 from nipstack_core.execution._feature_size import measure_feature_data
+from nipstack_core.execution._observation import CollectionObserver
 from nipstack_core.parsers._contracts import ParserError
 from nipstack_core.parsers._registry import ParserRegistry
 from nipstack_core.parsers.jmespath import _adapter as jmespath_adapter
@@ -191,9 +192,12 @@ def _lab(
     policy: RawArtifactPolicy = RawArtifactPolicy.PROFILE_DEFAULT,
     control: ExecutionControl | None = None,
     connect: Step = _OK_STEP,
+    partial_connect: bool = False,
+    open_cleanup: Step = _OK_STEP,
     setup: Step = _OK_STEP,
     close: Step = _OK_STEP,
     defaults: ConnectorTimeoutDefaults = _DEFAULTS,
+    post: bool = False,
 ) -> _Lab:
     root.mkdir()
     provider: SSHProvider | HTTPProvider
@@ -225,7 +229,7 @@ def _lab(
             strategies={
                 "simulated": HTTPStrategy(
                     auth_kind="no_auth",
-                    request_forms={"get": set()},
+                    request_forms={"post_with_json_body": {"accept"}} if post else {"get": set()},
                     source_text=True,
                 )
             },
@@ -239,7 +243,12 @@ def _lab(
         action = (
             "type: cli, command: command_sentinel"
             if family == "ssh"
-            else "type: http, request: {path: /request_sentinel}"
+            else (
+                "type: http, request: {path: /request_sentinel, method: POST, "
+                "headers: {Accept: header_sentinel}, body: {item: body_sentinel}}"
+                if post
+                else "type: http, request: {path: /request_sentinel}"
+            )
         )
         expose = "true" if action_id in exposed else "false"
         declarations.append(
@@ -282,6 +291,8 @@ features:
         scenario=Scenario(
             actions=scripts,
             connect=connect,
+            partial_connect=partial_connect,
+            open_cleanup=open_cleanup,
             setup=(setup,) if family == "ssh" else (),
             close=close,
         ),
@@ -331,9 +342,12 @@ def trace(monkeypatch: pytest.MonkeyPatch) -> _Trace:
         composition: TransportComposition,
         limits: RuntimeLimits,
         clock: CollectionClock | None = None,
+        observer: CollectionObserver | None = None,
     ) -> AcquisitionReport:
         observed.shared.append((composition, limits, clock))
-        report = acquire(request, composition=composition, limits=limits, clock=clock)
+        report = acquire(
+            request, composition=composition, limits=limits, clock=clock, observer=observer
+        )
         observed.reports.append(report)
         return report
 
