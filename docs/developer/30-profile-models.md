@@ -183,6 +183,63 @@ authorization; workstream 80 must enforce Profile opt-in **and** request
 `PROFILE_DEFAULT`. No RawArtifact is produced. Future acquisition normally uses
 `artifact_id == action_id`; there is no configurable artifact ID here.
 
+### Feature naming and categorization
+
+The existing ID grammar is `<mode>.<group>.<feature>`: three dot-separated
+segments, each matching ASCII `[a-z][a-z0-9_]*`. The following convention
+guides official Profile authors and is recommended for community and custom
+Profiles; it adds no validation rule.
+
+- **Mode** describes the kind of observation. `config` is observed
+  configuration (read-only, not a change); `check` is observed operational
+  state and characteristics. These are reference modes, not a closed list.
+- **Group** describes a network functional domain. Reuse an appropriate group
+  before introducing another; avoid `global` when a precise domain exists.
+- **Feature** names information or a coherent observation. Use concise English
+  lowercase names with underscores as needed. Name the intent, not the
+  command, vendor, transport, parser, or individual attribute.
+
+| Group | Domain | Illustrative final segments |
+| --- | --- | --- |
+| `platform` | System and hardware | `system`, `inventory`, `resources`, `environment`, `uptime`, `license` |
+| `interface` | Network interfaces | `status`, `counters`, `settings`, `transceivers` |
+| `vlan` | VLANs and switching | `list`, `membership` |
+| `vrf` | Routing instances | `list`, `settings` |
+| `routing` | General routing | `routes`, `static_routes` |
+| `bgp` | BGP | `neighbors`, `routes`, `settings` |
+| `ospf` | OSPF | `neighbors`, `database`, `settings` |
+| `isis` | IS-IS | `neighbors`, `database` |
+| `mpls` | MPLS | `labels`, `forwarding` |
+| `evpn` | EVPN | `routes`, `instances` |
+| `vxlan` | VXLAN | `vni`, `peers` |
+| `discovery` | Network discovery | `lldp`, `cdp` |
+| `redundancy` | High availability | `hsrp`, `vrrp`, `cluster` |
+| `security` | Security | `policies`, `zones`, `sessions` |
+| `vpn` | VPN | `tunnels`, `ipsec` |
+| `services` | System services | `dns`, `ntp`, `snmp`, `syslog` |
+| `qos` | Quality of service | `policies`, `counters` |
+
+This reference is open and illustrative. It prescribes neither modes nor
+schemas for the listed names and does not promise implementation. For example,
+`check.bgp.neighbors` describes state, while `config.bgp.neighbors` describes
+observed configuration. When supported, VRF, AFI/SAFI and neighbor identifiers
+belong in the observation data rather than being encoded systematically into
+Feature IDs. A name does not parameterize a VRF.
+
+The [bundled NX-OS Profile](90-nxos-profile.md) uses `check.platform.system`
+rather than the historical experimental name `check.global.show_version`.
+Its Action is still `show_version`, and its initial observation contains only
+`version`. Another platform can use different commands or API calls for the
+same intent. Several Features may share an Action, and a Feature may depend on
+several Actions under the existing contract.
+
+A shared logical ID does not imply identical FeatureData, schemas, coverage
+or normalization. The exact contract is scoped by ProfileIdentity, Feature
+ID and SchemaIdentity. Different intent warrants a different ID. Existing
+lexically valid and historical test IDs remain valid; there is no allowlist
+or migration. A future Catalog may use groups for presentation or discovery,
+not to validate IDs or alter execution.
+
 ## Synthetic in-memory examples
 
 These construct real models but assert no available driver, parser resources,

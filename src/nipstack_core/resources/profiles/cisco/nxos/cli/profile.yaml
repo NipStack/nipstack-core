@@ -1,0 +1,33 @@
+spec_version: 1
+id: cisco.nxos.cli
+version: '1.0.0'
+metadata:
+  name: Cisco Nexus NX-OS CLI
+  vendor: Cisco
+  platform_id: cisco.nxos
+  access_variant: cli
+connection:
+  connector: ssh
+  driver: cisco_nxos
+identification:
+  action: show_version
+  match:
+    include:
+      - 'Cisco Nexus Operating System (NX-OS) Software'
+      - 'image file is: bootflash:/'
+    exclude:
+      - 'aci-n9000'
+actions:
+  show_version:
+    type: cli
+    command: show version
+    artifact:
+      kind: command_output
+      expose_by_default: false
+features:
+  check.platform.system:
+    inputs: [show_version]
+    parser:
+      engine: native
+      template: features/check/platform/system/template.native
+    schema: features/check/platform/system/schema.json

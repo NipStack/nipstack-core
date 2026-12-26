@@ -1,0 +1,4 @@
+Cisco Nexus Operating System (NX-OS) Software
+Software
+  NXOS: version 10.4(2b) [Synthetic Maintenance Release]
+  NXOS image file is: bootflash:///synthetic-n9k.bin

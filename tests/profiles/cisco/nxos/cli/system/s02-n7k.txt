@@ -1,0 +1,4 @@
+Cisco Nexus Operating System (NX-OS) Software
+Software
+  system:    version 8.4(2)
+  system image file is: bootflash:/synthetic-n7k.bin

@@ -1,0 +1,4 @@
+Cisco Nexus Operating System (NX-OS) Software
+Software
+  system: version 15.2(6c) [Synthetic Build]
+  system image file is: /bootflash/aci-n9000-synthetic.bin

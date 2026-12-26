@@ -8,6 +8,7 @@ This file supplements the repository-root and Python package `AGENTS.md` instruc
 - A Profile describes a logical platform/access variant, its main Connector (`ssh` or `http` in V1), explicit Actions, Features, parser resources, and Observation Schemas.
 - Keep network acquisition **Actions** separate from structured observation **Features**. Features reference Action IDs; they do not embed commands or independently execute acquisition. One Action produces one RawArtifact in V1 and may feed several Features.
 - Feature IDs have the canonical three-segment `<mode>.<group>.<feature>` structure. Do not invent lexical restrictions beyond the approved public contract, or hardcode `check` and `config` as the only valid modes.
+- Follow the open [Feature naming and categorization convention](../../../../docs/developer/30-profile-models.md#feature-naming-and-categorization): name the observation's functional intent, not its command or parser.
 - Do not add a generic Action DAG or Feature-to-Feature workflow. No implicit Feature selection and no automatic retries/fallbacks.
 
 ## Parsers, schemas, and identity
