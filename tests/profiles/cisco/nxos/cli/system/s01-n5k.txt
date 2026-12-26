@@ -1,0 +1,5 @@
+Cisco Nexus Operating System (NX-OS) Software
+Software
+  kickstart: version 7.1(1)N9(9)
+  system: version 7.3(5)N2(4)
+  system image file is: bootflash:///synthetic-n5k.bin

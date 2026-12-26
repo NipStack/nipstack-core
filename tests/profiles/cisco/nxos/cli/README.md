@@ -14,6 +14,9 @@ original inputs and oracles are unchanged except for the separately authorized
 removal of P2-02's historical flat oracle. Historical case notes describe the
 40A design stage, not current engine coverage.
 
+The separate [90C `system` corpus](system/) qualifies the bundled Profile
+offline. It reuses the two unchanged P0 oracles as parser-only regressions.
+
 40C reproduces all P0/P1 historical oracles, including P1-03's explicit
 Port-Channel references without joins. P2 templates instead reproduce new
 `expected.hierarchical.json` **oracles approved by the owner**, grouping child

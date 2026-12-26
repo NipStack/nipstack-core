@@ -237,8 +237,17 @@ features:
     parser_registry = ParserRegistry(
         engines={"native": NativeParserEngine(), "jmespath": JMESPathParserEngine()}
     )
-    candidates = PreparedProfileSet(candidates=(loaded, loaded_api))
-    assert len(candidates.profiles) == 2 and not candidates.issues
+    nxos_root = resources.files("nipstack_core.resources.profiles").joinpath("cisco", "nxos", "cli")
+    assert isinstance(nxos_root, Path) and nxos_root.is_absolute()
+    assert nxos_root.is_relative_to(environment), "Bundled Profile must come from the installation"
+    nxos = load_profile(nxos_root)
+    assert (nxos.definition.profile_id, nxos.definition.version) == ("cisco.nxos.cli", "1.0.0")
+    assert set(nxos.resources) == {
+        "features/check/platform/system/template.native",
+        "features/check/platform/system/schema.json",
+    }
+    candidates = PreparedProfileSet(candidates=(loaded, loaded_api, nxos))
+    assert len(candidates.profiles) == 3 and not candidates.issues
     composition = TransportComposition(
         implementations=(),
         prepared=candidates,
@@ -266,7 +275,7 @@ features:
     )
     runtime = Runtime(composition=composition, limits=RuntimeLimits())
     collection_ids = set()
-    for candidate, target in zip((loaded, loaded_api), targets, strict=True):
+    for candidate, target in zip((loaded, loaded_api, nxos), (*targets, targets[0]), strict=True):
         profile_id = candidate.definition.profile_id
         unavailable = registry.lookup(profile_id)
         assert unavailable.status == "UNAVAILABLE" and unavailable.profile is None
@@ -326,7 +335,29 @@ features:
         assert identity.version == 4 and str(identity) == actual.execution.collection_id
         collection_ids.add(identity)
         assert set(actual.to_dict()["target"]) == {"scheme", "host", "port"}
-    assert len(collection_ids) == 2
+    assert len(collection_ids) == 3
+    nxos_composition = TransportComposition(
+        implementations=(ssh,),
+        prepared=PreparedProfileSet(candidates=(nxos,)),
+        parser_registry=parser_registry,
+        load_limits=LoadLimits(),
+        transport_limits=composition.transport_limits,
+    )
+    assert not nxos_composition.profiles.issues
+    admitted = nxos_composition.profiles.profiles["cisco.nxos.cli"]
+    assert admitted.binding.selector == "cisco_nxos"
+    (nxos_system,) = admitted.features.values()
+    assert nxos_system.feature_id == "check.platform.system"
+    assert nxos_system.action_ids == ("show_version",)
+    assert nxos_system.schema_identity == SchemaIdentity(
+        digest="sha256:149e656799d46e53af0530440c0d64b3a4cdae37c13eb132e18e45c0cf3c051b"
+    )
+    nxos_artifact = replace(
+        artifact,
+        artifact_id="show_version",
+        content="Software\n  NXOS: version 10.4(2b) [Synthetic Maintenance Release]\n",
+    )
+    assert nxos_system.process({"show_version": nxos_artifact}) == {"version": "10.4(2b)"}
     prepared_native = prepare_feature(
         loaded,
         feature_id=feature.feature_id,

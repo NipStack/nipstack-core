@@ -1,0 +1,7 @@
+<template>
+@section
+Software
+  NXOS: version {{ version }} {{ ignore | regex="[ \t]*(?:\[[^\[\]\r\n]+\][ \t]*)?" | optional }}
+  system: version {{ version }} {{ ignore | regex="[ \t]*(?:\[[^\[\]\r\n]+\][ \t]*)?" | optional }}
+@end
+</template>
