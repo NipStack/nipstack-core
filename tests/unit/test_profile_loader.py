@@ -610,11 +610,11 @@ def test_failure_is_sanitized_deterministic_and_does_not_poison_later_loads(
 
 def test_internal_and_public_exports_remain_unchanged() -> None:
     assert len(profiles.__all__) == 12
-    assert len(nipstack_core.__all__) == len(contracts.__all__) == 33
+    assert len(contracts.__all__) == 33
+    assert set(nipstack_core.__all__) == {*contracts.__all__, "collect"}
     assert "load_profile" not in profiles.__all__
     assert not hasattr(nipstack_core, "LoadedProfile")
     assert not hasattr(nipstack_core, "ScopeHint")
-    assert not hasattr(nipstack_core, "collect")
 
 
 def test_invalid_loader_arguments_and_missing_resources_fail(tmp_path: Path) -> None:

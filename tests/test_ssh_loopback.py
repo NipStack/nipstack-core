@@ -2,6 +2,7 @@
 
 import builtins
 import io
+import json
 import logging
 import os
 import socket
@@ -27,18 +28,26 @@ from paramiko import (
 )
 
 from nipstack_core import (
+    CollectionRequest,
+    CollectionStatus,
     ConnectionTarget,
     ErrorCode,
     ErrorStage,
+    FeatureSelection,
+    FeatureStatus,
+    RawArtifactPolicy,
+    SchemaIdentity,
     SecretValue,
     SSHEndpoint,
     SSHKeyAuth,
     UsernamePasswordAuth,
+    collect,
 )
 from nipstack_core.connectors._contracts import SessionState
 from nipstack_core.connectors._failures import TransportError
 from nipstack_core.connectors._timeouts import ConnectorTimeoutDefaults, SessionOptions
 from nipstack_core.connectors.ssh._connector import SSHConnector
+from nipstack_core.execution._feature_pipeline import PreparedFeature
 from nipstack_core.profiles.actions import (
     ArtifactDefinition,
     CLIActionDefinition,
@@ -63,10 +72,11 @@ OPTIONS = SessionOptions(
 
 
 class Peer(ServerInterface):
-    def __init__(self, user_key, *, mode="accept", pty=True):
+    def __init__(self, user_key, *, mode="accept", pty=True, version_source=b""):
         self.user_key = user_key
         self.mode = mode
         self.pty = pty
+        self.version_source = version_source
         self.methods = []
         self.commands = []
         self.channels = 0
@@ -136,6 +146,7 @@ class Peer(ServerInterface):
             b"show multi": b"first\r\nfixture#\r\nlast",
             b"show large": b"x" * 65,
             b"show null": b"null",
+            b"show version": self.version_source,
             b"fixture#": b"echo was not a prompt",
             b"bad command": b"       ^\r\n% Invalid input detected at '^' marker.",
         }.get(command)
@@ -248,6 +259,12 @@ def observe(monkeypatch, tmp_path):
 
         return guarded
 
+    getaddrinfo = socket.getaddrinfo
+
+    def guarded_getaddrinfo(host, *args, **kwargs):
+        assert host == "127.0.0.1"
+        return getaddrinfo(host, *args, **kwargs)
+
     monkeypatch.setattr(SSHClient, "connect", record_transport)
     monkeypatch.setattr(SSHClient, "load_system_host_keys", forbidden)
     monkeypatch.setattr(Agent, "__init__", forbidden)
@@ -255,6 +272,7 @@ def observe(monkeypatch, tmp_path):
     monkeypatch.setattr(builtins, "open", observe_open(builtins.open))
     monkeypatch.setattr(io, "open", observe_open(io.open))
     monkeypatch.setattr(socket.socket, "connect", guarded_connect(socket.socket.connect))
+    monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
     yield trust_reads
     assert tuple(logger.filters) == filters
     assert len(transports) == 1 and transports[0] is not None
@@ -447,3 +465,105 @@ def test_native_cli_framing_context_bounds_and_uncertain_close(
         b"enter context",
         b"bad prompt",
     ]
+
+
+@pytest.mark.parametrize(
+    ("case", "fixture", "matches"),
+    [
+        ("S02", "s02-n7k.txt", True),
+        ("S04", "s04-aci.txt", False),
+    ],
+)
+def test_public_collect_with_real_nxos_framing(
+    keys, observe, tmp_path, monkeypatch, capsys, caplog, case, fixture, matches
+):
+    assert (version("netmiko"), version("paramiko")) == ("4.8.0", "5.1.0")
+    corpus = Path(__file__).with_name("profiles") / "cisco/nxos/cli/system"
+    source = (corpus / fixture).read_bytes().removesuffix(b"\n")
+    host_key, _, user_key = keys
+    peer = Peer(user_key, version_source=source.replace(b"\n", b"\r\n"))
+    trust = tmp_path / "known"
+    events = []
+    processed = []
+    feature_id = "check.platform.system"
+    action_id = "show_version"
+    process = PreparedFeature.process
+
+    class Control:
+        def should_cancel(self):
+            return False
+
+        def on_event(self, event):
+            events.append(event)
+
+    def process_after_close(prepared, artifacts):
+        assert [event.kind.value for event in events[-2:]] == ["SESSION_CLOSED", "FEATURE_STARTED"]
+        assert tuple(artifacts) == (action_id,)
+        processed.append(prepared.feature_id)
+        return process(prepared, artifacts)
+
+    monkeypatch.setattr(PreparedFeature, "process", process_after_close)
+    with serving(host_key, peer) as port:
+        known(trust, port, host_key)
+        result = collect(
+            CollectionRequest(
+                profile_id="cisco.nxos.cli",
+                target=target(port, trust),
+                selection=FeatureSelection.features(feature_id),
+                raw_artifact_policy=RawArtifactPolicy.NONE
+                if matches
+                else RawArtifactPolicy.PROFILE_DEFAULT,
+                execution_control=Control(),
+            )
+        )
+        assert observe == [trust]
+    assert (peer.methods, peer.channels) == (["password"], 1)
+    assert [cmd for cmd in peer.commands if cmd] == [
+        b"terminal width 511",
+        b"terminal length 0",
+        b"show version",
+        b"exit",
+    ]
+    assert not result.diagnostics and result.profile.version == "1.0.0"
+    assert tuple(result.features) == (feature_id,) and tuple(result.artifacts) == (action_id,)
+    feature, artifact = result.features[feature_id], result.artifacts[action_id]
+    assert (artifact.artifact_id, artifact.action_id, artifact.content) == (
+        action_id,
+        action_id,
+        None,
+    )
+    assert feature.source_artifact_refs == (action_id,)
+    assert feature.schema_identity == SchemaIdentity(
+        digest="sha256:149e656799d46e53af0530440c0d64b3a4cdae37c13eb132e18e45c0cf3c051b"
+    )
+    assert [event.kind.value for event in events] == [
+        "COLLECTION_STARTED",
+        "PLAN_READY",
+        "SESSION_OPENED",
+        "ACTION_STARTED",
+        "ACTION_FINISHED",
+        "FINGERPRINT_FINISHED",
+        "SESSION_CLOSED",
+        *(["FEATURE_STARTED"] if matches else []),
+        "FEATURE_FINISHED",
+        "COLLECTION_FINISHED",
+    ]
+    assert [event.action_id for event in events[3:6]] == [action_id] * 3
+    if matches:
+        assert processed == [feature_id] and all(e.error_code is None for e in events)
+        assert result.status is CollectionStatus.SUCCESS and result.error is None
+        assert feature.status is FeatureStatus.SUCCESS and feature.error is None
+        assert (
+            feature.data == json.loads((corpus / "expected.json").read_text(encoding="ascii"))[case]
+        )
+    else:
+        assert not processed and result.status is CollectionStatus.FAILED
+        assert result.error is not None and feature.error == result.error
+        assert (result.error.code, result.error.stage) == (
+            ErrorCode.FINGERPRINT_MISMATCH,
+            ErrorStage.FINGERPRINT,
+        )
+        assert feature.status is FeatureStatus.SKIPPED and feature.data is None
+        assert events[5].error_code is ErrorCode.FINGERPRINT_MISMATCH
+    assert capsys.readouterr() == ("", "")
+    assert PASSWORD not in caplog.text and source.decode("ascii") not in caplog.text

@@ -190,11 +190,11 @@ zeroization is not promised.
 
 Offline validation does not prove successful authentication, certificate or SSH
 host-key verification, trusted file contents, effective timeouts, network
-authorization, DNS rebinding protection or redirect safety. Future Connectors must
+authorization, DNS rebinding protection or redirect safety. Connectors must
 enforce trust, controlled origins/relative Action paths, runtime-auth ownership,
 no implicit credentials/proxies, and secure failure when trust is unavailable.
-There is no implemented `collect()`, Profile resolver, AuthStrategy, automatic
-insecure-transport reporting or network operation in these contracts.
+These contracts neither perform a Collection nor access the network. The
+[production SSH path](90-production-ssh.md) applies them at runtime.
 
 ## Immutable results and provenance (20C)
 
@@ -438,8 +438,8 @@ The approved decisions and definitive selection/integer clarifications are recor
 [Issue #14](https://github.com/NipStack/nipstack-core/issues/14#issuecomment-6591437699).
 The four additional exports are `CollectionRequest`, `ExecutionControl`,
 `ExecutionEvent` and `EventKind`. All previous exports and constructor invariants
-remain unchanged. Contract completion does **not** mean collection is executable:
-`collect()` remains absent.
+remain unchanged. 20D did not add an execution entry point; the public
+[`collect()` function](90-production-ssh.md) was activated separately in 90D.
 
 ### Explicit one-target request
 

@@ -405,10 +405,9 @@ def test_exact_internal_import_surface_does_not_change_public_exports() -> None:
     }
     assert set(profiles.__all__) == expected
     assert not expected.intersection(nipstack_core.__all__)
-    assert len(nipstack_core.__all__) == len(contracts.__all__) == 33
-    assert set(nipstack_core.__all__) == set(contracts.__all__)
+    assert len(contracts.__all__) == 33
+    assert set(nipstack_core.__all__) == {*contracts.__all__, "collect"}
     assert not hasattr(profiles, "ScopeHint")
-    assert not hasattr(nipstack_core, "collect")
     signatures = {
         ArtifactDefinition: {"kind", "expose_by_default"},
         CLIContextDefinition: {"enter", "exit"},

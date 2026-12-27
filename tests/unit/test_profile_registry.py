@@ -447,7 +447,8 @@ def test_lookup_owns_issues_and_is_frozen_slotted_unhashable_and_safely_displaye
 
 def test_preparatory_names_do_not_change_any_existing_export_surface() -> None:
     names = {"PreparedProfileSet", "PreparationLookup", "PreparationIssue", "PreparationInput"}
-    assert len(nipstack_core.__all__) == len(contracts.__all__) == 33
+    assert len(contracts.__all__) == 33
+    assert set(nipstack_core.__all__) == {*contracts.__all__, "collect"}
     for module in (nipstack_core, contracts, profiles):
         assert not names.intersection(module.__all__)
         for name in names | {"ProfileRegistry"}:

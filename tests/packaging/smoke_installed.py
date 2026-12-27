@@ -38,6 +38,8 @@ def smoke_installed(expected_version: str) -> None:
         ConnectionTarget,
         ErrorCode,
         ErrorStage,
+        EventKind,
+        ExecutionEvent,
         ExecutionMetadata,
         FeatureResult,
         FeatureSelection,
@@ -52,6 +54,7 @@ def smoke_installed(expected_version: str) -> None:
         SSHEndpoint,
         TargetDescriptor,
         UsernamePasswordAuth,
+        collect,
         contracts,
     )
     from nipstack_core.connectors._timeouts import ConnectorTimeoutDefaults, TransportLimits
@@ -106,15 +109,15 @@ def smoke_installed(expected_version: str) -> None:
     assert resources.files(nipstack_core).joinpath("py.typed").is_file()
     installed_version = version("nipstack-core")
     assert installed_version == expected_version
-    assert set(nipstack_core.__all__) == set(contracts.__all__)
-    assert not hasattr(nipstack_core, "collect") and not hasattr(nipstack_core, "acquire")
+    assert set(nipstack_core.__all__) == {*contracts.__all__, "collect"}
+    assert not hasattr(nipstack_core, "acquire")
     assert not hasattr(nipstack_core, "execute_collection")
     assert not hasattr(nipstack_core, "Runtime")
     assert not hasattr(nipstack_core, "FakeConnector")
     assert not hasattr(nipstack_core, "SSHConnector")
     ssh = SSHConnector(timeouts=ConnectorTimeoutDefaults(connect_timeout=10, operation_timeout=30))
     assert tuple(ssh.provider.drivers) == ("cisco_nxos",) and ssh.provider.default_driver is None
-    for name in nipstack_core.__all__:
+    for name in contracts.__all__:
         assert getattr(nipstack_core, name) is getattr(contracts, name)
 
     now = datetime(2026, 1, 1, tzinfo=UTC)
@@ -336,6 +339,47 @@ features:
         collection_ids.add(identity)
         assert set(actual.to_dict()["target"]) == {"scheme", "host", "port"}
     assert len(collection_ids) == 3
+
+    class CancelBeforeOpening:
+        def __init__(self) -> None:
+            self.events: list[ExecutionEvent] = []
+
+        def should_cancel(self) -> bool:
+            return True
+
+        def on_event(self, event: ExecutionEvent) -> None:
+            self.events.append(event)
+
+    cancel = CancelBeforeOpening()
+    request = CollectionRequest(
+        profile_id="cisco.nxos.cli",
+        target=targets[0],
+        selection=FeatureSelection.features("check.platform.system"),
+        execution_control=cancel,
+    )
+    cancelled = collect(request=request)
+    assert cancelled.status is CollectionStatus.CANCELLED and cancelled.error is not None
+    assert (cancelled.error.code, cancelled.error.stage) == (
+        ErrorCode.CANCELLED,
+        ErrorStage.CANCELLATION,
+    )
+    assert cancelled.execution.nipstack_core_version == installed_version
+    assert tuple(cancelled.features) == ("check.platform.system",)
+    assert not cancelled.artifacts and not cancelled.diagnostics
+    assert [event.kind for event in cancel.events] == [
+        EventKind.COLLECTION_STARTED,
+        EventKind.PLAN_READY,
+        EventKind.FEATURE_FINISHED,
+        EventKind.COLLECTION_FINISHED,
+    ]
+    unknown = collect(replace(request, profile_id="example.nxos.cli", execution_control=None))
+    assert unknown.status is CollectionStatus.FAILED and unknown.error is not None
+    assert (unknown.error.code, unknown.error.stage) == (
+        ErrorCode.PROFILE_NOT_FOUND,
+        ErrorStage.PROFILE,
+    )
+    assert not unknown.features and not unknown.artifacts and not unknown.diagnostics
+
     nxos_composition = TransportComposition(
         implementations=(ssh,),
         prepared=PreparedProfileSet(candidates=(nxos,)),
@@ -345,13 +389,14 @@ features:
     )
     assert not nxos_composition.profiles.issues
     admitted = nxos_composition.profiles.profiles["cisco.nxos.cli"]
-    assert admitted.binding.selector == "cisco_nxos"
+    assert admitted.binding.selector == "cisco_nxos" and cancelled.profile.version == "1.0.0"
     (nxos_system,) = admitted.features.values()
     assert nxos_system.feature_id == "check.platform.system"
     assert nxos_system.action_ids == ("show_version",)
     assert nxos_system.schema_identity == SchemaIdentity(
         digest="sha256:149e656799d46e53af0530440c0d64b3a4cdae37c13eb132e18e45c0cf3c051b"
     )
+    assert cancelled.features[nxos_system.feature_id].schema_identity == nxos_system.schema_identity
     nxos_artifact = replace(
         artifact,
         artifact_id="show_version",

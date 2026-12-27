@@ -38,6 +38,7 @@ from .contracts import (
     TargetDescriptor,
     UsernamePasswordAuth,
 )
+from .execution._production import collect
 
 __all__ = [
     "BearerTokenAuth",
@@ -73,4 +74,5 @@ __all__ = [
     "SSHEndpoint",
     "TargetDescriptor",
     "UsernamePasswordAuth",
+    "collect",
 ]
