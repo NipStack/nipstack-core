@@ -450,5 +450,4 @@ def test_result_construction_is_offline_and_does_not_read_runtime_state(
         assert collection() == collection()
         assert raw() == raw()
         assert feature() == feature()
-    for name in ("collect", "ProgressEvent"):
-        assert not hasattr(nipstack_core, name)
+    assert not hasattr(nipstack_core, "ProgressEvent")

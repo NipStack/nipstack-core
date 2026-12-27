@@ -19,6 +19,7 @@ thread safety or reentrancy of injected components.
 internal acquisition phase for one `CollectionRequest` and one explicit
 `TransportComposition`. It returns an `AcquisitionReport` after attempting
 the applicable Session close. It is not a public `collect()` implementation.
+The [90D public facade](90-production-ssh.md) delegates to this same Runtime.
 
 ## Preflight and Session ownership
 
@@ -308,7 +309,7 @@ Offline tests admit synthetic SSH/Native and HTTP/JMESPath Profiles and inject
 the [checkout-only Fake](70-transport-contracts.md#checkout-only-simulated-transport-70b)
 at the transport boundary. The Fake treats an apparently successful Action
 without baseline evidence as a scenario defect, not a fabricated cleanup
-failure. Production composition still has no registered providers.
+failure. These G2 tests do not use the 90D production composition.
 
 The [G2 checkout tests](../../tests/test_runtime_integration.py) exercise
 `runtime.collect()` with actual admission, planning, both parser families and
@@ -316,8 +317,8 @@ Schema validation. They use independent result/event oracles and inspect the
 transport journal at delivery. The Fake-dependent suites are excluded from
 the sdist; [pure Runtime tests](../../tests/unit/test_runtime.py) remain.
 [Installed smokes](../../tests/packaging/smoke_installed.py) run on isolated
-direct and sdist-rebuilt wheels and verify that the real Runtime returns
-`PROFILE_UNAVAILABLE` for both families without production providers.
+direct and sdist-rebuilt wheels and verify that an explicitly empty internal
+composition still returns `PROFILE_UNAVAILABLE` for both families.
 
 For empirical comparisons outside CI, run synthetic SSH/Native and
 HTTP/JMESPath workloads with shared inputs at small, usual and near-budget
@@ -331,7 +332,7 @@ runs report `tracemalloc` peaks (Python allocations only) and peak RSS
 event counts, and repetitions; validate outputs outside timed intervals.
 There is no CI timing threshold or CPU, memory or time guarantee.
 
-No `Runtime` or `collect()` is publicly exported. Offline G2 is not G3, a
-claim of network compatibility, instantaneous interruption, remote logout,
-or V1 release authorization. Final qualification requires independent review
-and passing CI for the delivered main commit.
+`Runtime` remains private. Offline G2 is not G3, a claim of network
+compatibility, instantaneous interruption, remote logout, or V1 release
+authorization. Final qualification requires independent review and passing CI
+for the delivered main commit.

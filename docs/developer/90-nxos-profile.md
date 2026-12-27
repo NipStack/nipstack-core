@@ -49,8 +49,10 @@ including with `PROFILE_DEFAULT`.
 
 ## Explicit offline admission
 
-There is no automatic registration or public loader for bundled Profiles.
-Use the existing [secure directory loader and admission path](30-profile-models.md#30d-offline-validation-and-admission):
+There is no discovery or public loader for bundled Profiles. The
+[90D production composition](90-production-ssh.md) selects this Profile
+explicitly and uses the existing
+[secure directory loader and admission path](30-profile-models.md#30d-offline-validation-and-admission):
 
 1. Select the explicit Profile directory. In a standard on-disk installation
    this is `resources.files("nipstack_core.resources.profiles").joinpath("cisco", "nxos", "cli")`
@@ -71,6 +73,7 @@ the SSH backend with a controlled test driver, with sockets and DNS
 prohibited. The [installed smoke test](../../tests/packaging/smoke_installed.py)
 checks explicit loading, admission and isolated processing from both the
 direct wheel and a wheel rebuilt from sdist. This is separate from the 90B
-transport proof. Production composition and separately authorized device
-validation belong to 90D; Catalog belongs to 110. Offline success does not
-validate device compatibility or G3-SSH.
+transport proof. 90D activates the Profile for public `collect()`, without
+changing its parsing rules, Schema or oracles. The bundled template's optional
+`<doc>` header is not compiled. Catalog belongs to 110. Offline success does
+not validate device compatibility or G3-SSH.

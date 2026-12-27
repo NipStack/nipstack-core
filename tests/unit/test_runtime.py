@@ -88,7 +88,7 @@ def test_runtime_configuration_has_one_metadata_read_and_no_public_export(
         == 4
     )
     assert first.execution.collection_id != second.execution.collection_id
-    assert not hasattr(nipstack_core, "Runtime") and not hasattr(nipstack_core, "collect")
+    assert not hasattr(nipstack_core, "Runtime")
 
 
 @pytest.mark.parametrize(

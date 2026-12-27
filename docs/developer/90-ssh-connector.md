@@ -3,8 +3,9 @@
 [`SSHConnector`](../../src/nipstack_core/connectors/ssh/_connector.py) is an
 internal implementation of the [transport contracts](70-transport-contracts.md).
 It can be injected into the existing Runtime with an admitted test Profile.
-It is not a public API, a builtin Profile, a production composition or a
-real-device qualification. The only driver selector is `cisco_nxos`, with no
+It remains private and is also used by the
+[90D production composition](90-production-ssh.md). The adapter alone is not
+a real-device qualification. The only driver selector is `cisco_nxos`, with no
 default, alternate driver or automatic discovery. The connector uses Netmiko
 4.8.0 and Paramiko 5.1.0. Both are direct pinned dependencies; the lock records
 the full graph. Netmiko requires TextFSM and `ntc-templates` transitively.
@@ -88,10 +89,10 @@ retries, reconnects, pooling or library fallback.
 
 ## Timeouts and source acceptance
 
-- Callers supply explicit finite defaults; there is no production composition
-  or fixed SSH policy in this lot. Starting values to evaluate in composition
-  are 10 s connect, 30 s operation, ceilings of 30/120 s, 3 s exceptional
-  cleanup and 8 MiB accepted source. They are not new public defaults.
+- Composition supplies explicit finite defaults. The
+  [90D production policy](90-production-ssh.md#timeouts-and-limits) uses 10 s
+  connect, 30 s operation, ceilings of 30/120 s, 3 s exceptional cleanup and
+  8 MiB accepted source. These are not defaults on public value constructors.
 - Opening, setup and each Action have a monotonic logical budget. An Action
   shares its budget between enter, main and normal exit. Pass the remaining
   duration to `send_command()` and check expiry again after native operations;

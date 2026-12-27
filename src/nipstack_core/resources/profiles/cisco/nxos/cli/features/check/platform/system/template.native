@@ -1,3 +1,7 @@
+<doc>
+Extract the active NX-OS software version from the Software section of show version.
+BIOS and kickstart versions are not part of this observation.
+</doc>
 <template>
 @section
 Software

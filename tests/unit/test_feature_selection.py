@@ -314,11 +314,11 @@ def test_public_exports_are_real_and_consistent() -> None:
         "UsernamePasswordAuth",
     }
 
-    assert set(nipstack_core.__all__) == set(contracts.__all__) == expected
+    assert set(contracts.__all__) == expected
+    assert set(nipstack_core.__all__) == expected | {"collect"}
     assert len(expected) == 33
     assert not hasattr(nipstack_core, "ScopeHint")
     assert not hasattr(contracts, "ScopeHint")
     for name in expected:
         assert getattr(nipstack_core, name) is getattr(contracts, name)
     assert issubclass(NipStackCoreUsageError, ValueError)
-    assert not hasattr(nipstack_core, "collect")

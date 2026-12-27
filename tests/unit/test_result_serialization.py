@@ -655,5 +655,5 @@ def test_no_additional_public_serialization_routes_are_introduced(
 
     assert isinstance(partial_result.features, Mapping)
     assert not hasattr(partial_result, "to_json")
-    for name in ("result_to_dict", "serialize", "collect"):
+    for name in ("result_to_dict", "serialize"):
         assert not hasattr(nipstack_core, name)
