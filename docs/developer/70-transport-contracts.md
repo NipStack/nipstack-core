@@ -30,10 +30,12 @@ reveals secrets nor reads trust files, resolves DNS, verifies trust or opens a
 Session. A valid but incompatible Target yields `TARGET_INVALID / CONNECTION`;
 misuse and broken invariants have distinct error paths.
 
-There are no built-in registrations. With `implementations=()`, valid SSH and
-HTTP candidates remain `UNAVAILABLE` with `CONNECTOR_UNAVAILABLE`, and the
-60B planner returns no plan. Only repository tests explicitly inject synthetic
-implementations (A4), through the same composition and gate.
+The internal registry does not auto-register providers. With `implementations=()`,
+valid SSH and HTTP candidates remain `UNAVAILABLE` with `CONNECTOR_UNAVAILABLE`,
+and the 60B planner returns no plan. The public composition supplies only the SSH
+provider. Tests also supply synthetic implementations or the
+[internal HTTP Connector](100-http-connector.md) through the same composition
+and gate.
 
 ## Session ownership and state
 
@@ -227,6 +229,6 @@ its directly dependent test modules. Independent installed-package smokes
 verify the [internal Runtime](80-collection-acquisition.md) with an empty
 provider composition: neither SSH nor HTTP can be planned. The checkout's
 G2 tests use the Fake to qualify simulated sequencing, cancellation, full-plan
-preflight, fingerprint matching, retention, observation and results. 90/100 must
-verify real protocols, vendor compatibility, trust and authentication,
-deadlines, bounded reads and memory use.
+preflight, fingerprint matching, retention, observation and results. Separate
+[SSH](90-ssh-connector.md) and [HTTP](100-http-connector.md) loopback tests
+qualify the real protocol stacks; they are not proof of vendor compatibility.

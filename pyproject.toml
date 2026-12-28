@@ -8,7 +8,9 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "PyYAML>=6.0.3,<7",
+    "certifi==2026.11.20",
     "google-re2==1.1.20251105",
+    "h11==0.16.0",
     "jmespath==1.1.0",
     "jsonschema==4.26.0",
     "netmiko==4.8.0",
