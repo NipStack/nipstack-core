@@ -86,6 +86,8 @@ def smoke_installed(expected_version: str) -> None:
     assert callable(_resolver.resolve_features)
     runtime_requirements = requires("nipstack-core") or []
     for dependency, pin in {
+        "certifi": "2026.11.20",
+        "h11": "0.16.0",
         "jmespath": "1.1.0",
         "jsonschema": "4.26.0",
         "netmiko": "4.8.0",
@@ -115,6 +117,7 @@ def smoke_installed(expected_version: str) -> None:
     assert not hasattr(nipstack_core, "Runtime")
     assert not hasattr(nipstack_core, "FakeConnector")
     assert not hasattr(nipstack_core, "SSHConnector")
+    assert not hasattr(nipstack_core, "HTTPConnector")
     ssh = SSHConnector(timeouts=ConnectorTimeoutDefaults(connect_timeout=10, operation_timeout=30))
     assert tuple(ssh.provider.drivers) == ("cisco_nxos",) and ssh.provider.default_driver is None
     for name in contracts.__all__:
@@ -212,7 +215,7 @@ features:
 id: example.installed.api
 version: "1.0.0"
 metadata: {name: Installed API smoke, vendor: example, platform_id: example, access_variant: api}
-connection: {connector: http}
+connection: {connector: http, authentication: none}
 actions:
   inventory:
     type: http
@@ -435,6 +438,7 @@ features:
     assert prepared_json.schema_identity == SchemaIdentity(
         digest="sha256:401def2e6efe883df774dad572861ce56355147d0ef033816c2ed99e73cf11d2"
     )
+    smoke_http(loaded_api, parser_registry, targets[1])
     extended = compile_native(
         b"@record\nparent {{ id }}\n  @record items\n"
         b'  item {{ values | split(",") | expand_ranges("-") | map_int }}\n'
@@ -444,6 +448,78 @@ features:
         {"id": "LAB", "items": ({"values": (1, 3, 4)}, {"address": "192.0.2.1/31"})},
     )
     print(f"Installed nipstack-core {expected_version} smoke passed")
+
+
+def smoke_http(profile, parsers, target) -> None:
+    from socket import AF_INET, IPPROTO_TCP, SOCK_STREAM
+
+    from nipstack_core import CollectionRequest, CollectionStatus, FeatureSelection, HTTPEndpoint
+    from nipstack_core.connectors.http._connector import HTTP_LIMITS, HTTPConnector
+    from nipstack_core.execution._acquisition import RuntimeLimits
+    from nipstack_core.execution._composition import TransportComposition
+    from nipstack_core.execution._runtime import Runtime
+    from nipstack_core.profiles.loader import LoadLimits
+    from nipstack_core.profiles.registry import PreparedProfileSet
+
+    class MemoryPeer:
+        def __init__(self) -> None:
+            self.responses = iter((b'{"name":"LAB"}', b"null"))
+            self.requests: list[bytes] = []
+            self.closes = 0
+
+        def connect(self, address: tuple[str, int]) -> None:
+            assert address == (target.endpoint.host, 80)
+
+        def settimeout(self, seconds: float) -> None:
+            assert seconds > 0
+
+        def sendall(self, request: bytes) -> None:
+            self.requests.append(request)
+
+        def recv(self, size: int) -> bytes:
+            body = next(self.responses)
+            response = (
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n"
+                % len(body)
+                + body
+            )
+            assert len(response) <= size
+            return response
+
+        def close(self) -> None:
+            self.closes += 1
+
+    # Use a plaintext synthetic origin so no socket or TLS setup occurs in this smoke.
+    target = replace(target, endpoint=HTTPEndpoint(host=target.endpoint.host, scheme="http"))
+    peer = MemoryPeer()
+    connector = HTTPConnector(
+        _socket_factory=lambda *_: peer,
+        _resolver=lambda host, port, *_: [(AF_INET, SOCK_STREAM, IPPROTO_TCP, "", (host, port))],
+    )
+    composition = TransportComposition(
+        implementations=(connector,),
+        prepared=PreparedProfileSet(candidates=(profile,)),
+        parser_registry=parsers,
+        load_limits=LoadLimits(),
+        transport_limits=HTTP_LIMITS,
+    )
+    assert not composition.profiles.issues
+    feature_id = "check.global.status"
+    request = CollectionRequest(
+        profile_id=profile.definition.profile_id,
+        target=target,
+        selection=FeatureSelection.features(feature_id),
+    )
+    result = Runtime(composition=composition, limits=RuntimeLimits()).collect(request)
+    assert result.status is CollectionStatus.SUCCESS
+    assert [entry.split(b"\r\n", 1)[0] for entry in peer.requests] == [
+        b"GET /inventory HTTP/1.1",
+        b"GET /status HTTP/1.1",
+    ]
+    assert peer.closes == 1
+    assert result.features[feature_id].data == {"device": "LAB", "status": None}
+    assert result.features[feature_id].source_artifact_refs == ("inventory", "status")
+    assert all(artifact.content is None for artifact in result.artifacts.values())
 
 
 if __name__ == "__main__":

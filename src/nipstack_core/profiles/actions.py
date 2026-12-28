@@ -179,6 +179,10 @@ def _validate_http_path(value: str) -> None:
             byte = int(pair, 16)
             if byte <= 0x20 or byte == 0x7F or byte in (0x2F, 0x5C):
                 raise NipStackCoreUsageError("path cannot contain encoded controls or separators.")
+            if byte in (0x25, 0x3F, 0x23):
+                raise NipStackCoreUsageError(
+                    "path cannot contain encoded percent, query or fragment delimiters."
+                )
             character = chr(byte)
             position += 2
         decoded.append(character)

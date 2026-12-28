@@ -97,9 +97,11 @@ Only **GET** (default) and **POST** are permitted:
 cannot contain an origin, query, fragment, whitespace, backslash or literal dot
 traversal segments. Percent escapes require two hexadecimal digits; encoded
 ASCII controls, spaces, slash/backslash and encoded dot traversal are rejected.
-The supplied path is preserved, not resolved or normalized. Lexical checks do
-not establish server interpretation, redirect safety or protection against
-multiple decoding by a server.
+The internal HTTP transport increment also rejects encoded percent (`%25`),
+question mark (`%3F`) and number sign (`%23`), regardless of hex case. Encoded
+brackets remain valid. The supplied path is preserved, not resolved or
+normalized. Lexical checks do not establish server interpretation, redirect
+safety or universal protection against multiple decoding by a server.
 
 `query` accepts a sequence of **tuple pairs of strings**, not a mapping, string,
 generator or list of list pairs. Names are nonempty; values may be empty.
@@ -108,9 +110,10 @@ reserved characters and spaces. Order, case and repeated names are preserved.
 No coercion, trimming, deduplication, pre-decoding or encoding occurs.
 `None` and empty sequences become `()`.
 
-For future request construction, values are raw text: UTF-8 percent-encoding
-applies separately to names and values, with space `%20`, plus `%2B`, percent
-`%25` and escaped reserved characters. For example:
+For [internal HTTP request construction](100-http-connector.md), values are raw
+text: UTF-8 percent-encoding applies separately to names and values, with
+space `%20`, plus `%2B`, percent `%25` and escaped reserved characters.
+For example:
 
 ```python
 query = [
@@ -122,14 +125,14 @@ query = [
 ]
 ```
 
-Its future encoded form is:
+Its encoded form is:
 
 ```text
 item=a%2Fb&item=c%2Bd&filter=a%20b%26%C3%A9&empty=&literal=%252F
 ```
 
-30A contains no query encoder, URL builder or client. Query values cannot appear
-in the `path` field instead of structured pairs.
+The model itself does not encode requests. Query values cannot appear in the
+`path` field instead of structured pairs.
 
 Headers have HTTP token names and ASCII field values (printable ASCII or
 horizontal tab, including empty values), without CR/LF or other controls.
