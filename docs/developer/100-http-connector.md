@@ -1,11 +1,12 @@
-# 100B: Internal HTTP/1.1 Connector
+# 100B–100C: Internal HTTP/1.1 Connector
 
 The synchronous `HTTPConnector` is private. A test composition can admit
 synthetic HTTP Profiles and pass complete response text through the existing
 Runtime, JMESPath parser and Draft 2020-12 Observation Schema validator. The
 public production composition remains SSH-only. No HTTP Profile ships with
-this increment. See [Issue #66](https://github.com/NipStack/nipstack-core/issues/66)
-and [ADR 0002](../adr/0002-internal-http11-transport.md).
+these increments. See [100B](https://github.com/NipStack/nipstack-core/issues/66),
+[100C](https://github.com/NipStack/nipstack-core/issues/68) and
+[ADR 0002](../adr/0002-internal-http11-transport.md).
 
 ## Architecture and requests
 
@@ -13,18 +14,20 @@ and [ADR 0002](../adr/0002-internal-http11-transport.md).
   credential to one Session. The immutable registry is the source of the
   `http` provider's capabilities. There is no default. The Profile selects
   `none` (`NoAuth`), `basic` (preemptive ASCII username/password, no colon in
-  username), or `bearer` (the explicit RFC 6750 token). No challenge retry,
-  cookie storage or credential discovery. Plaintext accepts only `NoAuth`.
+  username), `bearer` (the explicit RFC 6750 token), or `apic_cookie`
+  (`UsernamePasswordAuth`). No challenge retry, generic cookie storage or
+  credential discovery. Plaintext accepts only `NoAuth`.
 - [Connector and Session](../../src/nipstack_core/connectors/http/_connector.py)
   bind the Target's origin, trust and auth; construct requests; and own the
-  logical lifecycle. `open` does not resolve DNS or open a socket. Empty
-  `setup` makes the Session `READY`. `SESSION_OPENED` is a logical event,
-  not evidence of TCP or TLS success.
+  logical lifecycle. For `none`, `basic` and `bearer`, `open` remains local;
+  `SESSION_OPENED` then does not imply TCP or TLS success. For `apic_cookie`,
+  `open` authenticates before it returns the `OPEN` Session. Empty `setup`
+  always stays local and makes the Session `READY`.
 - [Socket and h11 adapter](../../src/nipstack_core/connectors/http/_h11.py)
   owns at most one live socket for the Session and delegates framing to
   public h11 interfaces. It tries the first TCP address returned by the OS
-  resolver; it does not switch addresses or replay. The Action connects only
-  when it has no reusable socket.
+  resolver; it does not switch addresses or replay. After open, a distinct
+  Action connects only when it has no reusable socket.
 
 The consumer fixes scheme, host and effective port. The Profile contributes
 only the [validated static request](30-profile-models.md#http-declarations).
@@ -51,7 +54,60 @@ CA-empty custom file fails closed. System trust, `SSL_CERT_FILE`, `SSL_CERT_DIR`
 `SSLKEYLOGFILE` and proxy settings are not loaded. There is no downgrade or
 certificate revocation checking. Explicit `verify_tls=False` skips certificate
 and identity checks, not encryption. The Runtime reports `INSECURE_TRANSPORT`
-for this opt-out or plaintext.
+once per applicable Collection for this opt-out or plaintext.
+
+## APIC cookie authentication (internal)
+
+Select `connection.authentication: apic_cookie` in an internal Profile and
+supply `UsernamePasswordAuth` with an HTTPS `HTTPEndpoint`. Verified TLS
+with a suitable CA is recommended. Explicit `verify_tls=False` is supported
+with the same opt-out as other HTTPS strategies; the connection is encrypted
+but the peer is not authenticated. An active interceptor could obtain the
+password and token. There is no retry with altered trust and no HTTP downgrade.
+
+Core sends one JSON `POST /api/aaaLogin.json` without Cookie or Authorization.
+The `aaaUser.attributes` object carries `name` and `pwd` exactly as supplied,
+encoded as strict UTF-8 JSON. A compatible AAA-qualified name such as
+`apic:<domain>\<user>` is left unchanged; Core never discovers or selects a
+domain. The only token source is `imdata[0].aaaLogin.attributes.token`. A
+valid login has exactly one `aaaLogin` entry. `Set-Cookie` is ignored, even
+if repeated or inconsistent. Core sends exactly one
+`Cookie: APIC-cookie=<token>` on subsequent requests to the same origin.
+Action responses cannot change the token. A new connection for a distinct
+Action after known clean closure uses that same Session's token.
+
+Login and logout use the same HTTP framing, MIME, encoding and metadata
+rules as Actions, but each AAA response may contain at most the smaller of
+the Session source limit and 256 KiB. AAA JSON rejects duplicate keys,
+malformed input, nonfinite numbers and ambiguous/error envelopes.
+Container depth is at most 48, counting the root as one. A token is 1–4,096
+ASCII characters total, matching `[A-Za-z0-9._~+/-]+={0,2}` in full.
+These are local acceptance policies, not vendor-wide guarantees or hard
+CPU/memory bounds.
+
+The Session keeps only the username needed for logout and the accepted token,
+not the password, credential object, login payload or AAA response. Neither
+AAA exchange is an Action, event, artifact, fingerprint input or Feature
+input. Expected errors do not include the AAA traffic. Core neither promises
+memory erasure nor filters arbitrary secrets reflected by a server in an
+ordinary Action response. The original Target is caller-owned.
+
+There is no token refresh, timer, automatic reauthentication, fallback or
+Action replay. Core ignores lifetime metadata such as `refreshTimeoutSeconds`.
+On an Action, 401 taints the Session; an isolated 403 may leave it `READY`
+after safe abandonment, but does not establish expiration. A subsequent
+distinct Action may still use the token under the existing `READY` rules.
+
+Closing an authenticated `OPEN` or `READY` Session attempts one JSON
+`POST /api/aaaLogout.json` only if a reusable connection is still owned.
+It sends the same username and cookie, but no password. An accepted logout
+needs a complete strict JSON response with `imdata: []`; a no-body response
+is not accepted. No reconnect or retry is performed. A tainted Session, a
+login that never completed, or a Session without a reusable socket does not
+send logout. Core still consumes its locally owned resources and clears
+auth and TLS references. An accepted logout does not establish immediate
+server-side invalidation; failed or skipped logout and incomplete login can
+leave remote state until expiration.
 
 ## Framing and acceptance
 
@@ -92,6 +148,15 @@ Action deadline takes precedence on equality. Blocking phases recheck the
 remaining time; each receive resets its socket timeout to the balance. This
 does not promise interruptible DNS, OS or CPU execution.
 
+APIC login uses the Session operation timeout, not an Action override. One
+budget covers request serialization, connection (with the same narrower
+subdeadline and equality rule), I/O and strict AAA validation. A late login
+is not published. Final APIC close uses one budget:
+`min(session_operation_timeout, exceptional_cleanup_timeout)`. Serialization,
+logout I/O and validation, and physical closure share this deadline. Physical
+close is still attempted if the budget expires; there is no fresh budget or
+hard real-time guarantee for that call.
+
 Each receive is at most 16 KiB. h11 limits incomplete events to 64 KiB.
 Independently, each complete header and trailer block is limited to 64 KiB,
 and all informational headers, final headers and chunked trailers sum to at
@@ -115,6 +180,22 @@ count each h11 `Data` event before appending; accept only on `EndOfMessage`.
 | Source or metadata rejection | `RESOURCE_LIMIT_EXCEEDED / ACTION` | `READY` only after successful abandonment |
 | Standalone cleanup failure | `CLEANUP_ERROR / CLEANUP` | `TAINTED` during an Action; `CLOSED` on final close |
 
+During APIC login no Session is published on failure. Local target, trust or
+credential encoding failures are `TARGET_INVALID / CONNECTION`. DNS, TCP,
+TLS, reset or premature EOF map to `CONNECTION_ERROR / CONNECTION`, as does a
+standalone close failure after an otherwise accepted nonreusable login
+response. The connection subdeadline maps to `CONNECTION_TIMEOUT /
+CONNECTION`; the login deadline and read/write timeouts map to
+`OPERATION_TIMEOUT / CONNECTION`. A 401 maps to `AUTHENTICATION_ERROR /
+CONNECTION`. A 403 or other rejected status, invalid framing/MIME/UTF-8, or
+rejected AAA JSON, envelope or token maps to `API_ERROR / CONNECTION`;
+vendor error strings do not establish credential failure. Body or metadata
+limits map to `RESOURCE_LIMIT_EXCEEDED / CONNECTION`. The Runtime preserves
+the code/stage on the collection error and adds its existing cleanup
+diagnostic for a secondary failure. Expected logout or local failure during
+final close yields one `CLEANUP_ERROR / CLEANUP`; the Runtime reports
+`CLEANUP_FAILED` without replacing the primary failure or acquired data.
+
 On failure the transport closes any owned socket without draining, TLS
 shutdown negotiation or further protocol traffic. After a successful TLS
 wrap, the TLS socket owns the descriptor; on partial opening the owner still
@@ -137,10 +218,34 @@ uv build --python 3.12
 uv run --no-sync python tests/packaging/check_distributions.py dist
 ```
 
-The install check uses synthetic HTTP acquisition and preserves the SSH public
-smoke. The HTTP loopback tests use test-only local peers and ephemeral TLS
-certificates. They exercise chunked JSON with trailers over verified HTTPS,
-then a distinct Action on the same TLS connection. Progressive body and
-trailer delivery also test that periodic reads do not reset the Action
-deadline. No live controller, vendor interoperability or public HTTP
-support is qualified. G3-HTTP stays `NOT_VERIFIED`.
+The install check uses offline synthetic `none` and `apic_cookie` acquisition
+through the actual Runtime and preserves the public SSH smoke. The opt-in
+HTTP suite uses test-only local peers and ephemeral TLS certificates. Both
+verified HTTPS and explicit verification opt-out passed synthetic qualification.
+The suite also covers token isolation,
+fixed-length and chunked AAA with trailers, clean reuse/reconnect, deadlines,
+rejections and closure. It also runs APIC through the real Runtime, JMESPath
+and Observation Schema validation and checks TLS diagnostics independently
+of direct Session tests. Progressive body and trailer delivery test that
+periodic reads do not reset the Action deadline.
+
+### Limited live APIC qualification (M01)
+
+On 2026-12-29, the owner tested the installed `nipstack_core-0.1.0-py3-none-any.whl`
+against the Cisco APIC DevNet sandbox. Candidate wheel SHA-256:
+`ca118076220a3e274484b50d58ab31a584ee614fd9c0162c68f26dcf547c4096`.
+
+- **Verified TLS:** certificate validation rejected the untrusted peer before
+  login, as expected. Successful live APIC acquisition with verified TLS
+  remains `NOT_VERIFIED`.
+- **Explicit `verify_tls=False`:** M01 passed in the tested sandbox. One
+  login, one read-only Action and one accepted logout completed. The
+  observation and artifact provenance were correct, AAA traffic was absent
+  from artifacts, exactly one `INSECURE_TRANSPORT` diagnostic was reported,
+  and local resources closed. This mode does not verify peer identity.
+
+Remote token invalidation and exact live response framing, MIME, charset
+and `Set-Cookie` behavior remain `NOT_VERIFIED`. The owner deferred M02 and
+M03 (`NOT_RUN`). This result is limited to the tested sandbox and explicit
+trust opt-out; it does not qualify public HTTP support. G3-HTTP remains
+`NOT_VERIFIED`.

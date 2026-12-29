@@ -76,7 +76,7 @@ use a closed internal matrix. The hint is derived, never a retry policy.
 
 | Stage | `NEVER` | `UNKNOWN` |
 | --- | --- | --- |
-| `CONNECTION` | `TARGET_INVALID`, `AUTHENTICATION_ERROR`, `RESOURCE_LIMIT_EXCEEDED` | `CONNECTION_ERROR`, `CONNECTION_TIMEOUT`, `OPERATION_TIMEOUT` |
+| `CONNECTION` | `TARGET_INVALID`, `AUTHENTICATION_ERROR`, `RESOURCE_LIMIT_EXCEEDED` | `API_ERROR`, `CONNECTION_ERROR`, `CONNECTION_TIMEOUT`, `OPERATION_TIMEOUT` |
 | `SESSION_SETUP` | `RESOURCE_LIMIT_EXCEEDED` | `SESSION_SETUP_ERROR`, `OPERATION_TIMEOUT` |
 | `ACTION` | `AUTHENTICATION_ERROR`, `RESOURCE_LIMIT_EXCEEDED` | `COMMAND_ERROR`, `API_ERROR`, `OPERATION_TIMEOUT`, `CONNECTION_ERROR`, `CONNECTION_TIMEOUT` |
 | `CLEANUP` | `CLEANUP_ERROR` | None |
@@ -130,11 +130,16 @@ See the [SSH adapter guide](90-ssh-connector.md#timeouts-and-source-acceptance)
 for the distinction between library phase timeouts, logical expiry checks and
 an interruptible deadline.
 
-For HTTP connection deferred to an Action, use `http_action_connect_budget()`
-to pick the lesser of the connection timeout and remaining Action duration.
-The Action deadline governs on equality (`OPERATION_TIMEOUT / ACTION`);
-otherwise expiration of the shorter connection bound is
-`CONNECTION_TIMEOUT / ACTION`. Connection does not restart the Action clock.
+HTTP uses `http_action_connect_budget()` to pick the lesser of the connection
+timeout and remaining operation duration. The operation deadline governs on
+equality; otherwise expiration of the shorter connection bound yields
+`CONNECTION_TIMEOUT`. Connection does not restart the operation clock.
+The stage is `ACTION` for Action acquisition and `CONNECTION` for private
+[APIC login](100-http-connector.md#apic-cookie-authentication-internal).
+The latter uses the Session operation timeout and can also report
+`API_ERROR / CONNECTION` for rejected HTTP/AAA responses. Final APIC close
+uses the smaller of the Session operation and exceptional cleanup durations
+as one shared deadline for logout and local closure.
 
 [`AcquiredText`](../../src/nipstack_core/connectors/_text.py) stores only the
 final string returned by the backend, hidden from `repr`. Empty text and the four

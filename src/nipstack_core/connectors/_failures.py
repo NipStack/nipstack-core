@@ -12,6 +12,7 @@ _ALLOWED = {
             ErrorCode.TARGET_INVALID,
             ErrorCode.AUTHENTICATION_ERROR,
             ErrorCode.RESOURCE_LIMIT_EXCEEDED,
+            ErrorCode.API_ERROR,
             ErrorCode.CONNECTION_ERROR,
             ErrorCode.CONNECTION_TIMEOUT,
             ErrorCode.OPERATION_TIMEOUT,

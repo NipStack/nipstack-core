@@ -27,8 +27,10 @@ HTTPcore DEBUG output in the comparison included response headers.
   represent a valid or an invalid extension. Reject detectable malformed
   framing, invalid accepted metadata and incomplete messages. Do not infer
   raw header multiplicity from normalized events.
-- Keep the Connector private. Add no public activation, official Profile,
-  replay, vendor login or new error types.
+- Keep the Connector private. In 100B, add no public activation, official
+  Profile, replay, vendor login or new error types. The later private APIC
+  login approved in [Issue #68](https://github.com/NipStack/nipstack-core/issues/68)
+  reuses the same transport without changing the framing decision.
 
 ## Consequences
 

@@ -1,5 +1,6 @@
 """Opt-in qualification with synthetic local peers and actual h11, TCP and TLS."""
 
+import json
 import logging
 import os
 import socket
@@ -16,11 +17,25 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-from test_http_connector import ACTION, OPTIONS, fixed, target
+from test_http_connector import (
+    ACTION,
+    APIC_LOGOUT,
+    APIC_PASSWORD,
+    APIC_TOKEN,
+    APIC_USER,
+    OPTIONS,
+    apic_login,
+    apic_target,
+    fixed,
+    target,
+)
+from test_http_runtime import apic_request, build_profile, compose_runtime
 
 from nipstack_core import (
     BearerTokenAuth,
+    CollectionStatus,
     ConnectionTarget,
+    DiagnosticCode,
     ErrorCode,
     ErrorStage,
     HTTPEndpoint,
@@ -83,10 +98,26 @@ def peer(*handlers, tls=None, accept_abort=False):
 
 def read_request(stream):
     data = bytearray()
-    while not data.endswith(b"\r\n\r\n"):
+    while b"\r\n\r\n" not in data:
         block = stream.recv(4096)
         assert block, "Client closed before sending a request"
         data.extend(block)
+    head, _, body = data.partition(b"\r\n\r\n")
+    length = next(
+        (
+            int(value)
+            for name, _, value in (line.partition(b":") for line in head.split(b"\r\n"))
+            if name.lower() == b"content-length"
+        ),
+        0,
+    )
+    remaining = length - len(body)
+    assert remaining >= 0, "Unexpected pipelined request"
+    while remaining:
+        block = stream.recv(min(remaining, 4096))
+        assert block, "Client closed before sending the request body"
+        data.extend(block)
+        remaining -= len(block)
     return bytes(data)
 
 
@@ -480,6 +511,332 @@ def certificates(tmp_path_factory):
 
 def _loopback_resolver(host, port, *args):
     return socket.getaddrinfo("127.0.0.1", port, *args)
+
+
+def _apic_chunked(body, *, fields=b""):
+    return (
+        _CHUNKED.removesuffix(b"\r\n")
+        + fields
+        + b"\r\n"
+        + b"%x\r\n%s\r\n0\r\nX-Synthetic: complete\r\n\r\n" % (len(body), body)
+    )
+
+
+def _expect_apic_request(stream, line, *, token=None, login=False):
+    head, _, body = read_request(stream).partition(b"\r\n\r\n")
+    first, *fields = head.split(b"\r\n")
+    assert first == line + b" HTTP/1.1"
+    cookies = [
+        field.partition(b":")[2].strip() for field in fields if field.lower().startswith(b"cookie:")
+    ]
+    assert cookies == ([] if token is None else [b"APIC-cookie=" + token.encode()])
+    assert not any(field.lower().startswith(b"authorization:") for field in fields)
+    if first.startswith(b"POST "):
+        expected = {"name": APIC_USER}
+        if login:
+            expected["pwd"] = APIC_PASSWORD
+        assert json.loads(body) == {"aaaUser": {"attributes": expected}}
+        assert b"Accept: application/json" in fields and b"Content-Type: application/json" in fields
+    else:
+        assert not body
+
+
+def _open_apic(
+    port, ca_file=None, *, verify=True, host="localhost", options=OPTIONS, connector=None
+):
+    endpoint = HTTPEndpoint(host=host, port=port, ca_file=ca_file, verify_tls=verify)
+    if connector is None:
+        connector = HTTPConnector(_resolver=_loopback_resolver)
+    return connector.open(target=apic_target(endpoint), selector="apic_cookie", options=options)
+
+
+@pytest.mark.parametrize("verified", (True, False))
+@pytest.mark.parametrize("chunked", (False, True))
+def test_actual_apic_https_login_two_actions_and_logout(certificates, verified, chunked, caplog):
+    caplog.set_level(logging.DEBUG)
+    ca_file, contexts = certificates
+    conflicting = b"Set-Cookie: APIC-cookie=ignored\r\nSet-Cookie: other=unused\r\n"
+    login = _apic_chunked(apic_login(), fields=conflicting) if chunked else fixed(apic_login())
+    logout = _apic_chunked(APIC_LOGOUT) if chunked else fixed(APIC_LOGOUT)
+
+    def exchange(stream):
+        _expect_apic_request(stream, b"POST /api/aaaLogin.json", login=True)
+        stream.sendall(login)
+        _expect_apic_request(stream, b"GET /status", token=APIC_TOKEN)
+        stream.sendall(
+            fixed(b'{"name":"first"}', fields=b"Content-Type: application/json\r\n" + conflicting)
+        )
+        _expect_apic_request(stream, b"GET /next", token=APIC_TOKEN)
+        stream.sendall(fixed(b'{"name":"second"}'))
+        _expect_apic_request(stream, b"POST /api/aaaLogout.json", token=APIC_TOKEN)
+        stream.sendall(logout)
+        assert stream.recv(1) == b""
+
+    with peer(exchange, tls=contexts["valid"]) as port:
+        session = _open_apic(
+            port,
+            ca_file if verified else None,
+            verify=verified,
+            host="localhost" if verified else "wrong.example.invalid",
+        )
+        assert session.state is SessionState.OPEN
+        session.setup(())
+        try:
+            next_action = replace(
+                ACTION, action_id="next", request=HTTPRequestDefinition(path="/next")
+            )
+            assert session.execute(ACTION, timeout=2).source == '{"name":"first"}'
+            assert session.execute(next_action, timeout=2).source == '{"name":"second"}'
+        finally:
+            session.close()
+        session.close()
+        assert session.state is SessionState.CLOSED
+    assert not any(marker in caplog.text for marker in (APIC_TOKEN, APIC_PASSWORD, APIC_USER))
+
+
+@pytest.mark.parametrize("trust", ("unknown_ca", "wrong_name"))
+def test_actual_apic_verified_tls_failure_cannot_send_credentials(certificates, trust):
+    ca_file, contexts = certificates
+
+    def unexpected(_stream):
+        pytest.fail("No verified APIC handshake should complete")
+
+    with peer(unexpected, tls=contexts["valid"], accept_abort=True) as port:
+        with pytest.raises(TransportError) as error:
+            _open_apic(
+                port,
+                ca_file if trust == "wrong_name" else None,
+                host="wrong.example.invalid" if trust == "wrong_name" else "localhost",
+            )
+        assert (error.value.code, error.value.stage) == (
+            ErrorCode.CONNECTION_ERROR,
+            ErrorStage.CONNECTION,
+        )
+        assert error.value.__context__ is None
+
+
+@pytest.mark.parametrize(
+    ("response", "code"),
+    [
+        (b"HTTP/1.1 401 Unauthorized\r\n\r\n", ErrorCode.AUTHENTICATION_ERROR),
+        (b"HTTP/1.1 403 Forbidden\r\n\r\n", ErrorCode.API_ERROR),
+        (
+            fixed(b'{"imdata":[{"error":{"attributes":{"text":"synthetic-aaa-marker"}}}]}'),
+            ErrorCode.API_ERROR,
+        ),
+        (fixed(apic_login("invalid token")), ErrorCode.API_ERROR),
+        (
+            fixed(
+                b'{"imdata":[]}',
+                fields=b"Content-Type: application/json\r\nSet-Cookie: APIC-cookie=header-only\r\n",
+            ),
+            ErrorCode.API_ERROR,
+        ),
+        (fixed(apic_login(), fields=b"Content-Type: text/plain\r\n"), ErrorCode.API_ERROR),
+        (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n", ErrorCode.API_ERROR),
+        (
+            b"HTTP/1.1 200 OK\r\nContent-Length: 262145\r\nContent-Type: application/json\r\n\r\n",
+            ErrorCode.RESOURCE_LIMIT_EXCEEDED,
+        ),
+    ],
+)
+def test_actual_apic_login_rejection_closes_socket_without_logout(
+    certificates, response, code, caplog
+):
+    ca_file, contexts = certificates
+    caplog.set_level(logging.DEBUG)
+
+    def reject(stream):
+        _expect_apic_request(stream, b"POST /api/aaaLogin.json", login=True)
+        stream.sendall(response)
+        assert stream.recv(1) == b""
+
+    with peer(reject, tls=contexts["valid"]) as port:
+        with pytest.raises(TransportError) as error:
+            _open_apic(port, ca_file)
+        assert (error.value.code, error.value.stage) == (code, ErrorStage.CONNECTION)
+    surface = caplog.text + "".join(format_exception(error.value))
+    assert not any(
+        marker in surface
+        for marker in (APIC_PASSWORD, APIC_TOKEN, "synthetic-aaa-marker", "header-only")
+    )
+
+
+@pytest.mark.parametrize("phase", ("login", "logout"))
+def test_actual_apic_aaa_deadline_spans_incomplete_response_and_local_closure(certificates, phase):
+    ca_file, contexts = certificates
+
+    def stall(stream):
+        _expect_apic_request(stream, b"POST /api/aaaLogin.json", login=True)
+        if phase == "logout":
+            stream.sendall(fixed(apic_login()))
+            _expect_apic_request(stream, b"POST /api/aaaLogout.json", token=APIC_TOKEN)
+        stream.sendall(_CHUNKED + b"1\r\n{\r\n0\r\nX-Synthetic: incomplete")
+        assert stream.recv(1) == b""
+
+    with peer(stall, tls=contexts["valid"]) as port:
+        options = replace(OPTIONS, session_operation_timeout=0.6)
+        if phase == "logout":
+            session = _open_apic(port, ca_file, options=options)
+            with pytest.raises(TransportError) as error:
+                session.close()
+            session.close()
+            assert session.state is SessionState.CLOSED
+            assert (error.value.code, error.value.stage) == (
+                ErrorCode.CLEANUP_ERROR,
+                ErrorStage.CLEANUP,
+            )
+        else:
+            with pytest.raises(TransportError) as error:
+                _open_apic(port, ca_file, options=options)
+            assert (error.value.code, error.value.stage) == (
+                ErrorCode.OPERATION_TIMEOUT,
+                ErrorStage.CONNECTION,
+            )
+
+
+@pytest.mark.parametrize("first_status", (200, 401, 403))
+def test_actual_apic_action_rejection_and_clean_reconnection_without_replay(
+    certificates, first_status
+):
+    ca_file, contexts = certificates
+
+    def first(stream):
+        _expect_apic_request(stream, b"POST /api/aaaLogin.json", login=True)
+        stream.sendall(fixed(apic_login()))
+        _expect_apic_request(stream, b"GET /status", token=APIC_TOKEN)
+        if first_status == 200:
+            stream.sendall(fixed(fields=b"Content-Type: application/json\r\nConnection: close\r\n"))
+        else:
+            stream.sendall(b"HTTP/1.1 %d Rejected\r\nContent-Length: 0\r\n\r\n" % first_status)
+        assert stream.recv(1) == b""
+
+    def second(stream):
+        _expect_apic_request(stream, b"GET /next", token=APIC_TOKEN)
+        stream.sendall(fixed())
+        _expect_apic_request(stream, b"POST /api/aaaLogout.json", token=APIC_TOKEN)
+        stream.sendall(fixed(APIC_LOGOUT))
+        assert stream.recv(1) == b""
+
+    handlers = (first,) if first_status == 401 else (first, second)
+    with peer(*handlers, tls=contexts["valid"]) as port:
+        session = _open_apic(port, ca_file)
+        session.setup(())
+        try:
+            if first_status == 200:
+                assert session.execute(ACTION, timeout=2).source == "{}"
+            else:
+                with pytest.raises(TransportError) as error:
+                    session.execute(ACTION, timeout=2)
+                expected = (
+                    ErrorCode.AUTHENTICATION_ERROR if first_status == 401 else ErrorCode.API_ERROR
+                )
+                assert (error.value.code, error.value.stage) == (expected, ErrorStage.ACTION)
+            if first_status == 401:
+                assert session.state is SessionState.TAINTED
+            else:
+                assert session.state is SessionState.READY
+                next_action = replace(
+                    ACTION, action_id="next", request=HTTPRequestDefinition(path="/next")
+                )
+                assert session.execute(next_action, timeout=2).source == "{}"
+        finally:
+            session.close()
+
+
+@pytest.mark.parametrize("operation", ("action", "logout"))
+def test_actual_apic_stale_connection_is_not_replayed_and_logout_does_not_reconnect(
+    certificates, operation
+):
+    ca_file, contexts = certificates
+
+    def close_unannounced(stream):
+        _expect_apic_request(stream, b"POST /api/aaaLogin.json", login=True)
+        stream.sendall(fixed(apic_login()))
+
+    with peer(close_unannounced, tls=contexts["valid"]) as port:
+        session = _open_apic(port, ca_file)
+    session.setup(())
+    if operation == "logout":
+        with pytest.raises(TransportError) as error:
+            session.close()
+        assert error.value.code is ErrorCode.CLEANUP_ERROR
+        session.close()
+        assert session.state is SessionState.CLOSED
+        return
+    try:
+        with pytest.raises(TransportError) as error:
+            session.execute(ACTION, timeout=2)
+        assert error.value.code is ErrorCode.CONNECTION_ERROR
+        assert session.state is SessionState.TAINTED
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize("failed_logout", (b'{"imdata":[{"error":{}}]}', b""))
+def test_actual_apic_sessions_use_independent_tokens_even_when_logout_is_rejected(
+    certificates, failed_logout
+):
+    ca_file, contexts = certificates
+
+    def handler(token, response):
+        def exchange(stream):
+            _expect_apic_request(stream, b"POST /api/aaaLogin.json", login=True)
+            stream.sendall(fixed(apic_login(token)))
+            _expect_apic_request(stream, b"POST /api/aaaLogout.json", token=token)
+            stream.sendall(fixed(response))
+            assert stream.recv(1) == b""
+
+        return exchange
+
+    with peer(
+        handler("first", failed_logout), handler("second", APIC_LOGOUT), tls=contexts["valid"]
+    ) as port:
+        connector = HTTPConnector(_resolver=_loopback_resolver)
+        first = _open_apic(port, ca_file, connector=connector)
+        with pytest.raises(TransportError) as error:
+            first.close()
+        assert error.value.code is ErrorCode.CLEANUP_ERROR and first.state is SessionState.CLOSED
+        second = _open_apic(port, ca_file, connector=connector)
+        second.close()
+        assert second.state is SessionState.CLOSED
+
+
+@pytest.mark.parametrize("verified", (True, False))
+def test_actual_apic_https_runtime_and_insecure_diagnostic(certificates, tmp_path, verified):
+    ca_file, contexts = certificates
+    profile = build_profile(tmp_path, apic=True)
+
+    def exchange(stream):
+        _expect_apic_request(stream, b"POST /api/aaaLogin.json", login=True)
+        stream.sendall(fixed(apic_login()))
+        _expect_apic_request(stream, b"GET /status", token=APIC_TOKEN)
+        stream.sendall(fixed(b'{"name":"MATCH"}'))
+        _expect_apic_request(stream, b"GET /detail", token=APIC_TOKEN)
+        stream.sendall(fixed(b'{"name":"detail"}'))
+        _expect_apic_request(stream, b"POST /api/aaaLogout.json", token=APIC_TOKEN)
+        stream.sendall(fixed(APIC_LOGOUT))
+        assert stream.recv(1) == b""
+
+    with peer(exchange, tls=contexts["valid"]) as port:
+        endpoint = HTTPEndpoint(
+            host="localhost" if verified else "wrong.example.invalid",
+            port=port,
+            ca_file=ca_file if verified else None,
+            verify_tls=verified,
+        )
+        runtime, composition = compose_runtime(profile, HTTPConnector(_resolver=_loopback_resolver))
+        assert not composition.profiles.issues
+        result = runtime.collect(apic_request(apic_target(endpoint)))
+        assert result.status is CollectionStatus.SUCCESS
+        assert set(result.artifacts) == {"status", "detail"}
+        assert [feature.data for feature in result.features.values()] == [
+            {"name": "MATCH"},
+            {"name": "detail"},
+        ]
+        assert [diagnostic.code for diagnostic in result.diagnostics] == (
+            [] if verified else [DiagnosticCode.INSECURE_TRANSPORT]
+        )
 
 
 def test_verified_https_chunked_trailers_allow_the_next_action_on_the_same_socket(
