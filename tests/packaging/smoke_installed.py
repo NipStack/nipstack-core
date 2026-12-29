@@ -3,6 +3,7 @@
 import argparse
 import json
 import sys
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime
 from importlib import import_module, resources
@@ -11,6 +12,7 @@ from pathlib import Path
 from pkgutil import walk_packages
 from tempfile import TemporaryDirectory
 from types import ModuleType
+from unittest.mock import patch
 from uuid import UUID
 
 
@@ -439,6 +441,7 @@ features:
         digest="sha256:401def2e6efe883df774dad572861ce56355147d0ef033816c2ed99e73cf11d2"
     )
     smoke_http(loaded_api, parser_registry, targets[1])
+    smoke_http(loaded_api, parser_registry, targets[1], apic=True)
     extended = compile_native(
         b"@record\nparent {{ id }}\n  @record items\n"
         b'  item {{ values | split(",") | expand_ranges("-") | map_int }}\n'
@@ -450,11 +453,18 @@ features:
     print(f"Installed nipstack-core {expected_version} smoke passed")
 
 
-def smoke_http(profile, parsers, target) -> None:
+def smoke_http(profile, parsers, target, *, apic: bool = False) -> None:
     from socket import AF_INET, IPPROTO_TCP, SOCK_STREAM
 
-    from nipstack_core import CollectionRequest, CollectionStatus, FeatureSelection, HTTPEndpoint
-    from nipstack_core.connectors.http._connector import HTTP_LIMITS, HTTPConnector
+    from nipstack_core import (
+        CollectionRequest,
+        CollectionStatus,
+        FeatureSelection,
+        HTTPEndpoint,
+        SecretValue,
+        UsernamePasswordAuth,
+    )
+    from nipstack_core.connectors.http import _connector
     from nipstack_core.execution._acquisition import RuntimeLimits
     from nipstack_core.execution._composition import TransportComposition
     from nipstack_core.execution._runtime import Runtime
@@ -463,12 +473,24 @@ def smoke_http(profile, parsers, target) -> None:
 
     class MemoryPeer:
         def __init__(self) -> None:
-            self.responses = iter((b'{"name":"LAB"}', b"null"))
+            responses = [b'{"name":"LAB"}', b"null"]
+            if apic:
+                responses.insert(
+                    0, b'{"imdata":[{"aaaLogin":{"attributes":{"token":"smoke-cookie"}}}]}'
+                )
+                responses.append(b'{"imdata":[]}')
+            self.responses = iter(responses)
             self.requests: list[bytes] = []
             self.closes = 0
 
         def connect(self, address: tuple[str, int]) -> None:
-            assert address == (target.endpoint.host, 80)
+            assert address == (target.endpoint.host, target.endpoint.effective_port)
+
+        def do_handshake(self) -> None:
+            return
+
+        def selected_alpn_protocol(self) -> str:
+            return "http/1.1"
 
         def settimeout(self, seconds: float) -> None:
             assert seconds > 0
@@ -489,10 +511,30 @@ def smoke_http(profile, parsers, target) -> None:
         def close(self) -> None:
             self.closes += 1
 
-    # Use a plaintext synthetic origin so no socket or TLS setup occurs in this smoke.
-    target = replace(target, endpoint=HTTPEndpoint(host=target.endpoint.host, scheme="http"))
+    class MemoryTLS:
+        def wrap_socket(self, stream, *, server_hostname, do_handshake_on_connect):
+            assert server_hostname == target.endpoint.host and not do_handshake_on_connect
+            return stream
+
+    if apic:
+        target = replace(
+            target,
+            authentication=UsernamePasswordAuth(
+                username="smoke", password=SecretValue("synthetic")
+            ),
+        )
+        definition = profile.definition
+        profile = replace(
+            profile,
+            definition=replace(
+                definition,
+                connection=replace(definition.connection, authentication="apic_cookie"),
+            ),
+        )
+    else:
+        target = replace(target, endpoint=HTTPEndpoint(host=target.endpoint.host, scheme="http"))
     peer = MemoryPeer()
-    connector = HTTPConnector(
+    connector = _connector.HTTPConnector(
         _socket_factory=lambda *_: peer,
         _resolver=lambda host, port, *_: [(AF_INET, SOCK_STREAM, IPPROTO_TCP, "", (host, port))],
     )
@@ -501,7 +543,7 @@ def smoke_http(profile, parsers, target) -> None:
         prepared=PreparedProfileSet(candidates=(profile,)),
         parser_registry=parsers,
         load_limits=LoadLimits(),
-        transport_limits=HTTP_LIMITS,
+        transport_limits=_connector.HTTP_LIMITS,
     )
     assert not composition.profiles.issues
     feature_id = "check.global.status"
@@ -510,15 +552,31 @@ def smoke_http(profile, parsers, target) -> None:
         target=target,
         selection=FeatureSelection.features(feature_id),
     )
-    result = Runtime(composition=composition, limits=RuntimeLimits()).collect(request)
+    # The standalone distribution gate is offline; opt-in loopback tests qualify TLS.
+    with (
+        patch.object(_connector, "_tls_context", return_value=MemoryTLS())
+        if apic
+        else nullcontext()
+    ):
+        result = Runtime(composition=composition, limits=RuntimeLimits()).collect(request)
     assert result.status is CollectionStatus.SUCCESS
-    assert [entry.split(b"\r\n", 1)[0] for entry in peer.requests] == [
-        b"GET /inventory HTTP/1.1",
-        b"GET /status HTTP/1.1",
-    ]
+    expected = [b"GET /inventory HTTP/1.1", b"GET /status HTTP/1.1"]
+    if apic:
+        expected.insert(0, b"POST /api/aaaLogin.json HTTP/1.1")
+        expected.append(b"POST /api/aaaLogout.json HTTP/1.1")
+        assert all(
+            b"Cookie: APIC-cookie=smoke-cookie\r\n" in entry
+            for entry in (peer.requests[2], peer.requests[3], peer.requests[4])
+        )
+        assert b"Cookie:" not in peer.requests[0]
+        assert json.loads(peer.requests[5]) == {"aaaUser": {"attributes": {"name": "smoke"}}}
+    assert [
+        entry.split(b"\r\n", 1)[0] for entry in peer.requests if not entry.startswith(b"{")
+    ] == expected
     assert peer.closes == 1
     assert result.features[feature_id].data == {"device": "LAB", "status": None}
     assert result.features[feature_id].source_artifact_refs == ("inventory", "status")
+    assert set(result.artifacts) == {"inventory", "status"}
     assert all(artifact.content is None for artifact in result.artifacts.values())
 
 

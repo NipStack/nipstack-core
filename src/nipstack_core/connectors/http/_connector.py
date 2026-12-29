@@ -7,6 +7,7 @@ import socket
 import ssl
 from collections.abc import Callable, Sequence
 from time import monotonic
+from typing import Literal, TypeAlias
 from urllib.parse import quote, urlencode
 
 import certifi
@@ -15,14 +16,26 @@ import h11
 from nipstack_core.contracts.connection_target import ConnectionTarget, HTTPEndpoint
 from nipstack_core.contracts.operational_errors import ErrorCode, ErrorStage
 from nipstack_core.contracts.serialization import _copy_json_value
-from nipstack_core.profiles.actions import ActionDefinition, HTTPActionDefinition
+from nipstack_core.profiles.actions import (
+    ActionDefinition,
+    HTTPActionDefinition,
+    HTTPRequestDefinition,
+)
 
 from .._capabilities import HTTPProvider
 from .._contracts import SessionLifecycle, SessionState
 from .._failures import TransportError, raise_after_cleanup
 from .._text import AcquiredText
 from .._timeouts import ConnectorTimeoutDefaults, SessionOptions, TransportLimits
-from ._auth import _PROVIDER, _invalid_target, authorization_for
+from ._apic import (
+    AAA_MAX_BYTES,
+    ApicAuth,
+    accept_login,
+    accept_logout,
+    login_request,
+    logout_request,
+)
+from ._auth import _PROVIDER, ApicLogin, _invalid_target, bind_authentication
 from ._h11 import Budget, H11Connection, RejectedStatus, Resolver, SocketFactory
 
 HTTP_LIMITS = TransportLimits(
@@ -32,6 +45,7 @@ HTTP_LIMITS = TransportLimits(
     max_source_bytes=8 * 1024**2,
 )
 _DEFAULTS = ConnectorTimeoutDefaults(connect_timeout=10, operation_timeout=30)
+_AuthHeader: TypeAlias = tuple[Literal[b"Authorization", b"Cookie"], bytes]
 
 
 def _tls_context(endpoint: HTTPEndpoint) -> ssl.SSLContext | None:
@@ -56,11 +70,10 @@ def _tls_context(endpoint: HTTPEndpoint) -> ssl.SSLContext | None:
 
 
 def _request(
-    action: HTTPActionDefinition,
+    definition: HTTPRequestDefinition,
     endpoint: HTTPEndpoint,
-    authorization: bytes | None,
+    auth_header: _AuthHeader | None,
 ) -> tuple[h11.Request, bytes]:
-    definition = action.request
     host = f"[{endpoint.host}]" if ":" in endpoint.host else endpoint.host
     if endpoint.effective_port != (443 if endpoint.scheme == "https" else 80):
         host += f":{endpoint.effective_port}"
@@ -69,8 +82,8 @@ def _request(
         (key.encode("ascii"), value.strip(" \t").encode("ascii"))
         for key, value in (definition.headers or {}).items()
     )
-    if authorization is not None:
-        headers.append((b"Authorization", authorization))
+    if auth_header is not None:
+        headers.append(auth_header)
     target = definition.path
     if definition.query:
         target += "?" + urlencode(
@@ -121,15 +134,18 @@ class HTTPConnector:
         endpoint = target.endpoint
         if not isinstance(endpoint, HTTPEndpoint):
             raise _invalid_target()
-        authorization = authorization_for(target, endpoint, selector)
-        return HTTPSession(
+        binding = bind_authentication(target, endpoint, selector)
+        session = HTTPSession(
             endpoint,
             _tls_context(endpoint),
-            authorization,
+            None if isinstance(binding, ApicLogin) else binding,
             options,
             self._clock,
             H11Connection(self._socket_factory, self._resolver),
         )
+        if isinstance(binding, ApicLogin):
+            session._authenticate(binding)
+        return session
 
 
 class HTTPSession:
@@ -144,11 +160,52 @@ class HTTPSession:
     ) -> None:
         self._endpoint = endpoint
         self._context = context
-        self._authorization = authorization
+        self._auth: bytes | ApicAuth | None = authorization
         self._options = options
         self._clock = clock
         self._wire = wire
         self._lifecycle = SessionLifecycle("http")
+
+    def _authenticate(self, login: ApicLogin) -> None:
+        try:
+            self._auth = self._login(login)
+        except TransportError as error:
+            if error.stage is ErrorStage.CONNECTION:
+                raise
+            code = ErrorCode.CONNECTION_ERROR if error.stage is ErrorStage.CLEANUP else error.code
+            secondary = error.secondary_cleanup_failed
+        else:
+            return
+        raise TransportError(code, ErrorStage.CONNECTION, secondary_cleanup_failed=secondary)
+
+    def _login(self, login: ApicLogin) -> ApicAuth:
+        budget = Budget(self._clock, self._clock() + self._options.session_operation_timeout)
+        try:
+            request, body = _request(login_request(login.credential), self._endpoint, None)
+            self._wire.open(self._endpoint, self._context, budget.connection(self._options))
+            text, reusable = self._wire.exchange(request, body, budget, self._aaa_limit())
+            auth = accept_login(text, login.credential.username)
+            budget.remaining()
+            if not reusable:
+                self._close_connection()
+                budget.remaining()
+        except BaseException as caught:
+            failure = caught
+        else:
+            return auth
+        if self._wire.has_socket:
+            raise_after_cleanup(failure, self._close_connection)
+        raise failure
+
+    def _aaa_limit(self) -> int:
+        return min(self._options.max_source_bytes, AAA_MAX_BYTES)
+
+    def _auth_header(self) -> _AuthHeader | None:
+        if isinstance(self._auth, ApicAuth):
+            return b"Cookie", self._auth.cookie()
+        if self._auth is not None:
+            return b"Authorization", self._auth
+        return None
 
     @property
     def state(self) -> SessionState:
@@ -166,7 +223,7 @@ class HTTPSession:
             assert isinstance(action, HTTPActionDefinition)
             try:
                 budget = Budget(self._clock, self._clock() + timeout)
-                request, body = _request(action, self._endpoint, self._authorization)
+                request, body = _request(action.request, self._endpoint, self._auth_header())
                 if not self._wire.has_socket:
                     self._wire.open(self._endpoint, self._context, budget.connection(self._options))
                 text, reusable = self._wire.exchange(
@@ -203,12 +260,56 @@ class HTTPSession:
         return self._lifecycle.execute(action, run)
 
     def _close_connection(self) -> None:
-        self._wire.close(self._clock, self._options.exceptional_cleanup_timeout)
+        if self._wire.has_socket:
+            self._wire.close(self._clock, self._clock() + self._options.exceptional_cleanup_timeout)
+
+    def _close_apic(self, auth: ApicAuth, *, logout: bool) -> None:
+        if not self._wire.has_socket:
+            return
+        budget = Budget(
+            self._clock,
+            self._clock()
+            + min(
+                self._options.session_operation_timeout, self._options.exceptional_cleanup_timeout
+            ),
+        )
+
+        def close_socket() -> None:
+            self._wire.close(budget.clock, budget.end)
+
+        if logout:
+            try:
+                budget.remaining()
+                request, body = _request(
+                    logout_request(auth), self._endpoint, (b"Cookie", auth.cookie())
+                )
+                text, _ = self._wire.exchange(request, body, budget, self._aaa_limit())
+                accept_logout(text)
+                budget.remaining()
+            except BaseException as caught:
+                failure = caught
+            else:
+                close_socket()
+                return
+            raise_after_cleanup(failure, close_socket)
+        close_socket()
 
     def close(self) -> None:
+        auth = self._auth
+        logout = self.state in (SessionState.OPEN, SessionState.READY)
+
         def run() -> None:
-            self._authorization = None
+            self._auth = None
             self._context = None
-            self._close_connection()
+            if not isinstance(auth, ApicAuth):
+                self._close_connection()
+                return
+            try:
+                self._close_apic(auth, logout=logout)
+            except TransportError:
+                pass
+            else:
+                return
+            raise TransportError(ErrorCode.CLEANUP_ERROR, ErrorStage.CLEANUP)
 
         self._lifecycle.close(run)

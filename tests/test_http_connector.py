@@ -1,5 +1,6 @@
 """Offline qualification with real h11 events and deterministic socket operations."""
 
+import json
 import logging
 import socket
 from collections import deque
@@ -25,6 +26,7 @@ from nipstack_core.connectors._timeouts import (
     resolve_action_timeout,
     resolve_session_options,
 )
+from nipstack_core.connectors.http import _connector
 from nipstack_core.connectors.http._auth import _STRATEGIES
 from nipstack_core.connectors.http._connector import HTTP_LIMITS, HTTPConnector
 from nipstack_core.profiles.actions import (
@@ -45,6 +47,10 @@ ACTION = HTTPActionDefinition(
     request=HTTPRequestDefinition(path="/status"),
     artifact=ArtifactDefinition(kind="api_response"),
 )
+APIC_USER = 'apic:example\\opérator"'
+APIC_PASSWORD = ' synthetic-password:\t"é\\ '
+APIC_TOKEN = "synthetic.token_+/-~=="
+APIC_LOGOUT = b'{"imdata":[]}'
 
 
 def fixed(body: bytes = b"{}", *, fields: bytes = b"Content-Type: application/json\r\n") -> bytes:
@@ -84,6 +90,12 @@ class ScriptedPeer:
         if self.connect_fault is not None:
             raise self.connect_fault
 
+    def do_handshake(self) -> None:
+        return
+
+    def selected_alpn_protocol(self) -> str:
+        return "http/1.1"
+
     def sendall(self, data: bytes) -> None:
         self.writes.append(data)
 
@@ -104,6 +116,29 @@ class ScriptedPeer:
         self.clock.now += self.close_cost
         if self.close_fault is not None:
             raise self.close_fault
+
+
+@pytest.fixture
+def scripted_tls(monkeypatch) -> None:
+    class ScriptedContext:
+        def wrap_socket(self, stream, *, server_hostname, do_handshake_on_connect):
+            assert server_hostname and not do_handshake_on_connect
+            return stream
+
+    monkeypatch.setattr(_connector, "_tls_context", lambda _endpoint: ScriptedContext())
+
+
+def apic_target(endpoint: HTTPEndpoint | None = None) -> ConnectionTarget:
+    return ConnectionTarget(
+        endpoint=endpoint or HTTPEndpoint(host="example.invalid"),
+        authentication=UsernamePasswordAuth(
+            username=APIC_USER, password=SecretValue(APIC_PASSWORD)
+        ),
+    )
+
+
+def apic_login(token: object = APIC_TOKEN) -> bytes:
+    return json.dumps({"imdata": [{"aaaLogin": {"attributes": {"token": token}}}]}).encode()
 
 
 def scripted(
@@ -151,6 +186,7 @@ def test_capabilities_and_time_resolution() -> None:
         "none": "no_auth",
         "basic": "username_password",
         "bearer": "bearer_token",
+        "apic_cookie": "username_password",
     }
     for strategy in connector.provider.strategies.values():
         assert strategy.source_text
@@ -269,6 +305,348 @@ def test_unsupported_or_incompatible_auth_fails_before_network(selector, credent
         ErrorStage.CONNECTION,
     )
     assert not lookups and not opened and "hidden" not in repr(error.value)
+
+
+_scripted_apic = pytest.mark.usefixtures("scripted_tls")
+
+
+@_scripted_apic
+@pytest.mark.parametrize("token", ("a", APIC_TOKEN, "a" * 4096))
+def test_apic_login_binds_exact_cookie_and_logout_clears_session(token, caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    clock = Clock()
+    peer = ScriptedPeer(deque([fixed(apic_login(token)), fixed(), fixed(APIC_LOGOUT)]), clock)
+    connector, lookups, opened = scripted(peer, clock=clock)
+    session = connector.open(target=apic_target(), selector="apic_cookie", options=OPTIONS)
+    assert session.state is SessionState.OPEN
+    assert len(opened) == 1 and lookups == [("example.invalid", 443)]
+    assert len(peer.writes) == 2
+    assert APIC_TOKEN not in repr(session._auth) and APIC_USER not in repr(session._auth)
+    assert not hasattr(session._auth, "password")
+    session.setup(())
+    assert len(peer.writes) == 2
+    assert session.execute(ACTION, timeout=2).source == "{}"
+    session.close()
+    session.close()
+    login, login_body, action, logout, logout_body = peer.writes
+    assert login.startswith(b"POST /api/aaaLogin.json HTTP/1.1\r\n")
+    assert b"Cookie:" not in login and b"Authorization:" not in b"".join(peer.writes)
+    assert (
+        b"Accept: application/json\r\n" in login and b"Content-Type: application/json\r\n" in login
+    )
+    assert json.loads(login_body) == {
+        "aaaUser": {"attributes": {"name": APIC_USER, "pwd": APIC_PASSWORD}}
+    }
+    assert "é".encode() in login_body and b"\\u00e9" not in login_body
+    assert logout.startswith(b"POST /api/aaaLogout.json HTTP/1.1\r\n")
+    assert json.loads(logout_body) == {"aaaUser": {"attributes": {"name": APIC_USER}}}
+    assert all(
+        request.split(b"\r\n").count(b"Cookie: APIC-cookie=" + token.encode()) == 1
+        for request in (action, logout)
+    )
+    assert session.state is SessionState.CLOSED and peer.closes == 1
+    assert session._auth is None and session._context is None
+    assert not any(marker in caplog.text for marker in (APIC_PASSWORD, APIC_TOKEN, APIC_USER))
+
+
+def test_apic_rejects_unencodable_credentials_and_plaintext_before_io() -> None:
+    connector, lookups, opened = scripted(clock=Clock())
+    for runtime_target in (
+        target(),
+        replace(
+            apic_target(),
+            authentication=UsernamePasswordAuth(
+                username="synthetic", password=SecretValue("\ud800")
+            ),
+        ),
+    ):
+        with pytest.raises(TransportError) as error:
+            connector.open(target=runtime_target, selector="apic_cookie", options=OPTIONS)
+        assert (error.value.code, error.value.stage) == (
+            ErrorCode.TARGET_INVALID,
+            ErrorStage.CONNECTION,
+        )
+        assert error.value.__context__ is None
+    assert not lookups and not opened
+
+
+def _nested(levels: int) -> bytes:
+    return (
+        apic_login()[:-1]
+        + b',"metadata":'
+        + b"[" * (levels - 1)
+        + b"0"
+        + b"]" * (levels - 1)
+        + b"}"
+    )
+
+
+@_scripted_apic
+@pytest.mark.parametrize(
+    "body",
+    [
+        *(
+            apic_login(token)
+            for token in (
+                "",
+                "a" * 4097,
+                None,
+                1,
+                "x===",
+                "x=y",
+                "x;y",
+                "x,y",
+                'x"y',
+                "x y",
+                " x",
+                "x\n",
+                "x\x00",
+                "x\\y",
+                "é",
+            )
+        ),
+        b'{"imdata":[{"aaaLogin":{"attributes":{}}}]}',
+        b'{"imdata":[{"aaaLogin":{"attributes":{"token":"a","token":"b"}}}]}',
+        b'{"imdata":[],"imdata":[{"aaaLogin":{"attributes":{"token":"a"}}}]}',
+        b'{"imdata":[{"aaaLogin":{"attributes":{"token":"a"}},"other":{}}]}',
+        b'{"imdata":[{"aaaLogin":{"attributes":{"token":"a"},"children":[{"error":{}}]}}]}',
+        b'{"imdata":[{"error":{"attributes":{"text":"synthetic-body-marker"}}}]}',
+        b'{"imdata":[{"aaaLogin":{"attributes":{"token":"a"}}},{}]}',
+        b'{"imdata":{"aaaLogin":{"attributes":{"token":"a"}}}}',
+        b'{"imdata":[{"aaaLogin":{"attributes":[]}}]}',
+        b'{"imdata":[{"aaaLogin":null}]}',
+        b"[]",
+        b"",
+        b"{",
+        b"\xff",
+        *(
+            apic_login()[:-1] + b',"unused":' + value + b"}"
+            for value in (
+                b"NaN",
+                b"Infinity",
+                b"-Infinity",
+                b"1e10000",
+                b'{"x":1,"x":2}',
+            )
+        ),
+        _nested(49),
+        _nested(3000),
+    ],
+)
+def test_apic_rejects_invalid_aaa_without_cookie_fallback(body, caplog) -> None:
+    clock = Clock()
+    fields = b"Content-Type: application/json\r\nSet-Cookie: APIC-cookie=fallback\r\n"
+    peer = ScriptedPeer(deque([fixed(body, fields=fields)]), clock)
+    connector, _, opened = scripted(peer, clock=clock)
+    with pytest.raises(TransportError) as error:
+        connector.open(target=apic_target(), selector="apic_cookie", options=OPTIONS)
+    failure = error.value
+    assert (failure.code, failure.stage) == (ErrorCode.API_ERROR, ErrorStage.CONNECTION)
+    assert failure.__context__ is None and failure.__cause__ is None
+    assert "synthetic-body-marker" not in "".join(format_exception(failure))
+    assert not caplog.text
+    assert len(opened) == peer.closes == 1 and len(peer.writes) == 2
+
+
+@_scripted_apic
+@pytest.mark.parametrize("limit", (192, 256 * 1024, 270 * 1024))
+@pytest.mark.parametrize("extra", (0, 1))
+def test_apic_aaa_byte_and_depth_boundaries(limit, extra) -> None:
+    clock = Clock()
+    source = _nested(48)
+    body = source.ljust(min(limit, 256 * 1024) + extra)
+    peer = ScriptedPeer(deque([fixed(body), fixed(APIC_LOGOUT)]), clock)
+    connector, _, _ = scripted(peer, clock=clock)
+    options = replace(OPTIONS, max_source_bytes=limit)
+    if extra:
+        with pytest.raises(TransportError) as error:
+            connector.open(target=apic_target(), selector="apic_cookie", options=options)
+        assert (error.value.code, error.value.stage) == (
+            ErrorCode.RESOURCE_LIMIT_EXCEEDED,
+            ErrorStage.CONNECTION,
+        )
+        assert len(peer.writes) == 2
+    else:
+        session = connector.open(target=apic_target(), selector="apic_cookie", options=options)
+        session.close()
+        assert len(peer.writes) == 4
+    assert peer.closes == 1
+
+
+@_scripted_apic
+@pytest.mark.parametrize(
+    ("response", "code"),
+    [
+        (b"HTTP/1.1 401 Unauthorized\r\n\r\n", ErrorCode.AUTHENTICATION_ERROR),
+        (b"HTTP/1.1 403 Forbidden\r\n\r\n", ErrorCode.API_ERROR),
+        (b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\n\r\n", ErrorCode.API_ERROR),
+        (b"HTTP/1.1 200 OK\r\n\r\n", ErrorCode.API_ERROR),
+        (fixed(apic_login(), fields=b"Content-Type: text/plain\r\n"), ErrorCode.API_ERROR),
+        (
+            b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\nContent-Type: application/json\r\n\r\n{",
+            ErrorCode.CONNECTION_ERROR,
+        ),
+        (ConnectionResetError("synthetic-native-marker"), ErrorCode.CONNECTION_ERROR),
+        (TimeoutError("synthetic-native-marker"), ErrorCode.OPERATION_TIMEOUT),
+        (
+            fixed(fields=b"X-Test: " + b"x" * (64 * 1024) + b"\r\n"),
+            ErrorCode.RESOURCE_LIMIT_EXCEEDED,
+        ),
+    ],
+)
+def test_apic_login_mappings_preserve_primary_on_socket_cleanup_failure(response, code) -> None:
+    clock = Clock()
+    peer = ScriptedPeer(deque([response]), clock, close_fault=OSError("synthetic-native-marker"))
+    connector, _, _ = scripted(peer, clock=clock)
+    with pytest.raises(TransportError) as error:
+        connector.open(target=apic_target(), selector="apic_cookie", options=OPTIONS)
+    assert (error.value.code, error.value.stage) == (code, ErrorStage.CONNECTION)
+    assert error.value.secondary_cleanup_failed
+    assert error.value.__context__ is None and error.value.__cause__ is None
+    assert "synthetic-native-marker" not in "".join(format_exception(error.value))
+    assert peer.closes == 1 and len(peer.writes) == 2
+
+
+@_scripted_apic
+@pytest.mark.parametrize(
+    ("duration", "code"),
+    [
+        (3, ErrorCode.OPERATION_TIMEOUT),
+        (4, ErrorCode.OPERATION_TIMEOUT),
+        (5, ErrorCode.CONNECTION_TIMEOUT),
+    ],
+)
+def test_apic_login_connection_subbudget(duration, code) -> None:
+    clock = Clock()
+    peer = ScriptedPeer(deque(), clock, connect_cost=min(duration, OPTIONS.connect_timeout))
+    connector, _, _ = scripted(peer, clock=clock)
+    with pytest.raises(TransportError) as error:
+        connector.open(
+            target=apic_target(),
+            selector="apic_cookie",
+            options=replace(OPTIONS, session_operation_timeout=duration),
+        )
+    assert (error.value.code, error.value.stage) == (code, ErrorStage.CONNECTION)
+    assert peer.closes == 1 and not peer.writes
+
+
+@_scripted_apic
+@pytest.mark.parametrize("phase", ("serialize", "read", "validate"))
+def test_apic_never_publishes_late_login(phase, monkeypatch) -> None:
+    clock = Clock()
+    peer = ScriptedPeer(deque([fixed(apic_login())]), clock)
+    connector, lookups, _ = scripted(peer, clock=clock)
+    if phase != "read":
+        name = "_request" if phase == "serialize" else "accept_login"
+        original = getattr(_connector, name)
+
+        def late(*args):
+            result = original(*args)
+            clock.now += OPTIONS.session_operation_timeout
+            return result
+
+        monkeypatch.setattr(_connector, name, late)
+    else:
+        peer.read_cost = OPTIONS.session_operation_timeout
+    with pytest.raises(TransportError) as error:
+        connector.open(target=apic_target(), selector="apic_cookie", options=OPTIONS)
+    assert (error.value.code, error.value.stage) == (
+        ErrorCode.OPERATION_TIMEOUT,
+        ErrorStage.CONNECTION,
+    )
+    assert len(lookups) == peer.closes == (0 if phase == "serialize" else 1)
+
+
+@_scripted_apic
+@pytest.mark.parametrize("fail_close", (False, True))
+def test_apic_open_nonreusable_login_consumes_connection_before_publication(fail_close) -> None:
+    clock = Clock()
+    peer = ScriptedPeer(
+        deque(
+            [fixed(apic_login(), fields=b"Content-Type: application/json\r\nConnection: close\r\n")]
+        ),
+        clock,
+        close_fault=OSError("synthetic failure") if fail_close else None,
+    )
+    connector, _, _ = scripted(peer, clock=clock)
+    if fail_close:
+        with pytest.raises(TransportError) as error:
+            connector.open(target=apic_target(), selector="apic_cookie", options=OPTIONS)
+        assert (error.value.code, error.value.stage) == (
+            ErrorCode.CONNECTION_ERROR,
+            ErrorStage.CONNECTION,
+        )
+        assert not error.value.secondary_cleanup_failed
+    else:
+        session = connector.open(target=apic_target(), selector="apic_cookie", options=OPTIONS)
+        session.close()
+        assert session.state is SessionState.CLOSED
+    assert peer.closes == 1 and len(peer.writes) == 2
+
+
+@_scripted_apic
+@pytest.mark.parametrize(
+    ("response", "read_cost", "close_cost"),
+    [
+        (fixed(b""), 0, 0),
+        (fixed(b'{"imdata":[{"error":{}}]}'), 0, 0),
+        (fixed(b'{"imdata":[],"more":{"dup":1,"dup":2}}'), 0, 0),
+        (fixed(APIC_LOGOUT.ljust(256 * 1024 + 1)), 0, 0),
+        (fixed(APIC_LOGOUT), 2, 0),
+        (fixed(APIC_LOGOUT), 1.5, 0.5),
+    ],
+)
+def test_apic_logout_from_open_uses_one_budget_and_always_closes(response, read_cost, close_cost):
+    clock = Clock()
+    options = replace(OPTIONS, session_operation_timeout=2)
+    peer = ScriptedPeer(deque([fixed(apic_login()), response]), clock, close_cost=close_cost)
+    connector, _, _ = scripted(peer, clock=clock)
+    session = connector.open(target=apic_target(), selector="apic_cookie", options=options)
+    peer.read_cost = read_cost
+    with pytest.raises(TransportError) as error:
+        session.close()
+    session.close()
+    assert (error.value.code, error.value.stage) == (ErrorCode.CLEANUP_ERROR, ErrorStage.CLEANUP)
+    assert error.value.__context__ is None and not error.value.secondary_cleanup_failed
+    assert session.state is SessionState.CLOSED and peer.closes == 1 and len(peer.writes) == 4
+    assert session._auth is None and session._context is None
+
+
+@_scripted_apic
+@pytest.mark.parametrize(
+    ("failure", "close_failure", "winner"),
+    [
+        (KeyboardInterrupt(), OSError(), KeyboardInterrupt),
+        (MemoryError(), OSError(), MemoryError),
+        (RuntimeError("unexpected"), MemoryError(), MemoryError),
+        (RuntimeError("unexpected"), OSError(), ExceptionGroup),
+        (KeyboardInterrupt(), SystemExit(), SystemExit),
+    ],
+)
+def test_apic_logout_cleanup_keeps_unexpected_failure_precedence(failure, close_failure, winner):
+    clock = Clock()
+    peer = ScriptedPeer(deque([fixed(apic_login()), failure]), clock, close_fault=close_failure)
+    connector, _, _ = scripted(peer, clock=clock)
+    session = connector.open(target=apic_target(), selector="apic_cookie", options=OPTIONS)
+    with pytest.raises(winner):
+        session.close()
+    session.close()
+    assert session.state is SessionState.CLOSED and peer.closes == 1
+
+
+@_scripted_apic
+def test_apic_tainted_session_closes_reusable_socket_without_logout():
+    clock = Clock()
+    peer = ScriptedPeer(deque([fixed(apic_login())]), clock)
+    connector, _, _ = scripted(peer, clock=clock)
+    session = connector.open(target=apic_target(), selector="apic_cookie", options=OPTIONS)
+    with pytest.raises(TransportError) as error:
+        session.setup(("not applicable to HTTP",))
+    assert (
+        error.value.code is ErrorCode.SESSION_SETUP_ERROR and session.state is SessionState.TAINTED
+    )
+    session.close()
+    assert session.state is SessionState.CLOSED and peer.closes == 1 and len(peer.writes) == 2
 
 
 @pytest.mark.parametrize(

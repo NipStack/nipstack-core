@@ -224,7 +224,7 @@ All other inapplicable fields are `None`.
 | --- | --- | --- |
 | `COLLECTION_STARTED` | Once, before acquisition after validation | Exact result start UTC |
 | `PLAN_READY` | At most once, after plan and initial fingerprint state, before Target and timeouts | Does not imply preflight accepted |
-| `SESSION_OPENED` | At most once, after ownership transfer and `OPEN` check, before setup in the close-protected region | Does not imply remote connection or authentication |
+| `SESSION_OPENED` | At most once, after ownership transfer and `OPEN` check, before setup in the close-protected region | Does not universally imply remote connection or authentication; the internal APIC strategy completes login before ownership transfer |
 | `ACTION_STARTED` | After the existing checkpoint, once per reached Action | Action ID |
 | `ACTION_FINISHED` | Once per invoked Action with an established outcome, before fingerprint evaluation | Action ID, outcome code if failed, `execute()` duration if reliable |
 | `FINGERPRINT_FINISHED` | At most once, after the actual fingerprint decision or failed fingerprint Action | Fingerprint Action ID, actual failure code or `FINGERPRINT_MISMATCH` if applicable |

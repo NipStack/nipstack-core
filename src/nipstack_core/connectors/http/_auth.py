@@ -2,7 +2,7 @@
 
 from base64 import b64encode
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from nipstack_core.contracts.authentication import BearerTokenAuth, NoAuth, UsernamePasswordAuth
@@ -13,6 +13,11 @@ from .._capabilities import HTTPAuthKind, HTTPProvider, HTTPStrategy
 from .._failures import TransportError
 
 _Credential = UsernamePasswordAuth | BearerTokenAuth | NoAuth
+
+
+@dataclass(frozen=True, slots=True)
+class ApicLogin:
+    credential: UsernamePasswordAuth = field(repr=False)
 
 
 def _invalid_target() -> TransportError:
@@ -40,10 +45,16 @@ def _bearer(credential: _Credential) -> bytes:
     return b"Bearer " + credential.token.reveal().encode("ascii")
 
 
+def _apic_cookie(credential: _Credential) -> ApicLogin:
+    if not isinstance(credential, UsernamePasswordAuth):
+        raise _invalid_target()
+    return ApicLogin(credential)
+
+
 @dataclass(frozen=True, slots=True)
 class _Strategy:
     kind: HTTPAuthKind
-    authorization: Callable[[_Credential], bytes | None]
+    bind: Callable[[_Credential], bytes | ApicLogin | None]
 
 
 _STRATEGIES: Mapping[str, _Strategy] = MappingProxyType(
@@ -51,6 +62,7 @@ _STRATEGIES: Mapping[str, _Strategy] = MappingProxyType(
         "none": _Strategy("no_auth", _none),
         "basic": _Strategy("username_password", _basic),
         "bearer": _Strategy("bearer_token", _bearer),
+        "apic_cookie": _Strategy("username_password", _apic_cookie),
     }
 )
 
@@ -71,9 +83,9 @@ _PROVIDER = HTTPProvider(
 )
 
 
-def authorization_for(
+def bind_authentication(
     target: ConnectionTarget, endpoint: HTTPEndpoint, selector: str
-) -> bytes | None:
+) -> bytes | ApicLogin | None:
     credential = target.authentication
     strategy = _STRATEGIES.get(selector)
     if (
@@ -82,4 +94,4 @@ def authorization_for(
         or (endpoint.scheme == "http" and not isinstance(credential, NoAuth))
     ):
         raise _invalid_target()
-    return strategy.authorization(credential)
+    return strategy.bind(credential)

@@ -165,7 +165,7 @@ def test_transport_error_matrix_is_closed_and_retry_hint_is_derived() -> None:
     allowed = {
         "CONNECTION": (
             "TARGET_INVALID AUTHENTICATION_ERROR RESOURCE_LIMIT_EXCEEDED "
-            "CONNECTION_ERROR CONNECTION_TIMEOUT OPERATION_TIMEOUT"
+            "API_ERROR CONNECTION_ERROR CONNECTION_TIMEOUT OPERATION_TIMEOUT"
         ).split(),
         "SESSION_SETUP": "RESOURCE_LIMIT_EXCEEDED SESSION_SETUP_ERROR OPERATION_TIMEOUT".split(),
         "ACTION": (

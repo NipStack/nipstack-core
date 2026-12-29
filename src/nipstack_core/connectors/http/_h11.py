@@ -353,12 +353,11 @@ class H11Connection:
             return True
         return False
 
-    def close(self, clock: Callable[[], float], timeout: float) -> None:
+    def close(self, clock: Callable[[], float], deadline: float) -> None:
         stream, self._socket = self._socket, None
         self._protocol = None
         if stream is None:
             return
-        deadline = clock() + timeout
         try:
             stream.close()
         except OSError:
